@@ -166,6 +166,16 @@ export default function App() {
     window.__jtFlush = () => Promise.resolve(writerRef.current?.saveBeforeNavigate?.());
     return () => { delete window.__jtFlush; };
   }, []);
+  // The Mac's menu bar runs the command palette's commands
+  // (mac/AppMenu.swift): the latest handler, so a command sees this render
+  const commandRef = useRef(null);
+  useEffect(() => {
+    if (!inMac) return undefined;
+    window.__jtMenu = (action, payload) => commandRef.current?.({ action, payload });
+    return () => { delete window.__jtMenu; };
+  }, []);
+  // "select slates" from the Mac's menu: my slates opens with select on
+  const [selectRequest, setSelectRequest] = useState(0);
 
   useEffect(() => {
     if (!inShell) return undefined;
@@ -1159,6 +1169,20 @@ export default function App() {
         window.history.pushState({}, '', '/slates');
         break;
 
+      case 'PALETTE':
+        setShowCommandPalette(true);
+        break;
+
+      case 'SELECT_SLATES':
+        if (view === 'writer') {
+          lastSlateRef.current = currentSlate;
+        }
+        setView('slates');
+        setZenMode(false);
+        window.history.pushState({}, '', '/slates');
+        setSelectRequest(n => n + 1);
+        break;
+
       case 'NAVIGATE_ACCOUNT':
         if (view === 'writer') {
           lastSlateRef.current = currentSlate;
@@ -1226,6 +1250,7 @@ export default function App() {
         console.log('Unknown command action:', cmd.action);
     }
   };
+  commandRef.current = handleCommandExecute;
 
   // Public viewer
   if (view === 'public') {
@@ -1562,6 +1587,7 @@ export default function App() {
               onSelectSlate={handleSelectSlate}
               onNewSlate={handleNewSlate}
               onImport={() => importInputRef.current?.click()}
+              selectRequest={selectRequest}
               // The slate open in the writer went to the trash: the writer
               // is a blank page when we come back to it
               onTrashed={(n) => {

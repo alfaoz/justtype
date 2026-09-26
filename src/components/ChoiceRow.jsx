@@ -2,7 +2,6 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { readSwipe } from '../swipe';
 import { Ico } from './icons';
 import { tap } from '../cues';
-import { inMac } from '../shell';
 
 /**
  * A row of words to pick one from (`sort: recent oldest ...`), with one
@@ -18,9 +17,6 @@ import { inMac } from '../shell';
  * two-finger swipe across the row moves the choice a word at a time: every
  * eighty pixels of travel is one step, a long swipe keeps stepping, and the
  * ends stop. Which way is the device's `swipe` setting.
- *
- * In the Mac app the same glide is a segmented control's: the piece that
- * moves is a pill behind the chosen word instead of a line under it.
  */
 export function ChoiceRow({ label, options, value, onChange, className = '', after, swipe = false, icon = null, nowrap = false }) {
   const wrapRef = useRef(null);
@@ -60,7 +56,7 @@ export function ChoiceRow({ label, options, value, onChange, className = '', aft
     const place = () => {
       const el = wrapRef.current?.querySelector(`[data-choice="${value}"]`);
       if (!el) { setBar(null); return; }
-      setBar({ left: el.offsetLeft, width: el.offsetWidth, top: el.offsetTop, height: el.offsetHeight });
+      setBar({ left: el.offsetLeft, width: el.offsetWidth, top: el.offsetTop + el.offsetHeight - 1 });
     };
     place();
     const ro = new ResizeObserver(place);
@@ -68,7 +64,7 @@ export function ChoiceRow({ label, options, value, onChange, className = '', aft
     return () => ro.disconnect();
   }, [value, options.length]);
   return (
-    <div ref={wrapRef} className={`choice-row relative flex items-center gap-x-3 gap-y-1 ${nowrap ? 'flex-nowrap whitespace-nowrap' : 'flex-wrap'} ${className}`}>
+    <div ref={wrapRef} className={`relative flex items-center gap-x-3 gap-y-1 ${nowrap ? 'flex-nowrap whitespace-nowrap' : 'flex-wrap'} ${className}`}>
       {label && (
         <span className="inline-flex items-center gap-1.5 text-[var(--theme-text)] select-none">
           {icon && <Ico of={icon} className="w-3.5 h-3.5" />}
@@ -97,8 +93,8 @@ export function ChoiceRow({ label, options, value, onChange, className = '', aft
       {bar && (
         <span
           aria-hidden="true"
-          className={`choice-bar absolute pointer-events-none ${inMac ? 'is-pill' : 'h-px'} ${options.find(o => o.id === value)?.tone === 'danger' ? 'is-danger bg-[var(--theme-red)]' : 'bg-[var(--theme-accent)]'}`}
-          style={{ left: bar.left, width: bar.width, ...(inMac ? { top: bar.top, height: bar.height } : { top: bar.top + bar.height - 1 }), transition: 'left 300ms cubic-bezier(0.4, 0, 0.2, 1), width 300ms cubic-bezier(0.4, 0, 0.2, 1), top 300ms cubic-bezier(0.4, 0, 0.2, 1), background-color 300ms cubic-bezier(0.4, 0, 0.2, 1)' }}
+          className={`absolute h-px pointer-events-none ${options.find(o => o.id === value)?.tone === 'danger' ? 'bg-[var(--theme-red)]' : 'bg-[var(--theme-accent)]'}`}
+          style={{ left: bar.left, width: bar.width, top: bar.top, transition: 'left 300ms cubic-bezier(0.4, 0, 0.2, 1), width 300ms cubic-bezier(0.4, 0, 0.2, 1), top 300ms cubic-bezier(0.4, 0, 0.2, 1), background-color 300ms cubic-bezier(0.4, 0, 0.2, 1)' }}
         />
       )}
     </div>

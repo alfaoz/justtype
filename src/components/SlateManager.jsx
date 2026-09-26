@@ -575,7 +575,7 @@ function SlateItem({ slate, layout, onOpen, onTagFilter, menuProps, offline = fa
   );
 }
 
-export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenShared, onImport, onTrashed, currentSlateNumber = null }) {
+export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenShared, onImport, onTrashed, currentSlateNumber = null, selectRequest = 0 }) {
   const { online } = useConnectivity();
   // Which slates this device holds a copy of, and which are pinned to it
   const [deviceCopies, setDeviceCopies] = useState({ available: new Set(), kept: new Set(), offloaded: new Set(), pending: new Set() });
@@ -766,6 +766,8 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
   const dragRef = useRef(null);
   // Select mode: rows toggle instead of opening; the chosen ones export as one file
   const [selecting, setSelecting] = useState(false);
+  // The Mac's menu asked for select (App.jsx SELECT_SLATES)
+  useEffect(() => { if (selectRequest) setSelecting(true); }, [selectRequest]);
   const [selected, setSelected] = useState(() => new Set());
   const [exporting, setExporting] = useState(false);
   const [printItems, setPrintItems] = useState(null);
@@ -1974,14 +1976,14 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={strings.slates.searchPlaceholder}
-                className="slates-search flex-1 min-w-0 h-10 bg-transparent border-b border-[var(--theme-border)] px-0 focus:outline-none focus:border-[var(--theme-text-dim)] transition-colors text-[var(--theme-text)] text-sm placeholder-[var(--theme-text-dim)]"
+                className="flex-1 min-w-0 h-10 bg-transparent border-b border-[var(--theme-border)] px-0 focus:outline-none focus:border-[var(--theme-text-dim)] transition-colors text-[var(--theme-text)] text-sm placeholder-[var(--theme-text-dim)]"
               />
               {/* import, then select: select turns into done in place, so it
                   sits last among the words and nothing before it moves */}
-              <div className="slates-verbs flex items-center gap-x-3 flex-shrink-0 text-xs md:text-sm">
+              <div className="flex items-center gap-x-3 flex-shrink-0 text-xs md:text-sm">
                 {onImport && (
                   <>
-                    <button onClick={onImport} className="slates-verb inline-flex items-center gap-1.5 text-[var(--theme-text-dim)] hover:text-[var(--theme-text)] transition-colors">
+                    <button onClick={onImport} className="inline-flex items-center gap-1.5 text-[var(--theme-text-dim)] hover:text-[var(--theme-text)] transition-colors">
                       <Ico of={ImportIcon} className="w-3.5 h-3.5" />
                       {strings.slates.importer.start}
                     </button>
@@ -1990,7 +1992,7 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
                 )}
                 <button
                   onClick={() => (selecting ? endSelecting() : setSelecting(true))}
-                  className={`slates-verb inline-flex items-center gap-1.5 transition-colors ${selecting ? 'text-[var(--theme-text)]' : 'text-[var(--theme-text-dim)] hover:text-[var(--theme-text)]'}`}
+                  className={`inline-flex items-center gap-1.5 transition-colors ${selecting ? 'text-[var(--theme-text)]' : 'text-[var(--theme-text-dim)] hover:text-[var(--theme-text)]'}`}
                 >
                   <Ico of={SelectIcon} className="w-3.5 h-3.5" />
                   <TextMorph>{selecting ? strings.slates.select.done : strings.slates.select.start}</TextMorph>
