@@ -1493,20 +1493,20 @@ html[data-mac] .view-toggle > button[aria-pressed='true'] {
   background: color-mix(in srgb, var(--theme-text) 16%, transparent);
   box-shadow: 0 1px 2px rgb(0 0 0 / 25%);
 }
-/* The top of my slates as glass: the list blurs under it on its way up,
-   in place of the fade */
+/* The top of my slates: solid where the words are, glass at its lower
+   edge, where the list blurs under it on its way up (in place of the fade) */
 html[data-mac] .slates-bar { background: transparent; }
 html[data-mac] .slates-bar > .bg-gradient-to-b { display: none; }
 html[data-mac] .slates-bar::before {
   content: '';
   position: absolute;
   z-index: -1;
-  inset: 0 -2rem -1.25rem;
-  background: color-mix(in srgb, var(--theme-bg) 62%, transparent);
-  backdrop-filter: blur(20px) saturate(170%);
-  -webkit-backdrop-filter: blur(20px) saturate(170%);
-  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 1.25rem), transparent);
-  mask-image: linear-gradient(to bottom, #000 calc(100% - 1.25rem), transparent);
+  inset: 0 -2rem -1.5rem;
+  background: linear-gradient(to bottom, var(--theme-bg) 55%, color-mix(in srgb, var(--theme-bg) 35%, transparent));
+  backdrop-filter: blur(16px) saturate(170%);
+  -webkit-backdrop-filter: blur(16px) saturate(170%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 1.5rem), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 1.5rem), transparent);
 }
 html[data-mac] .slate-item.is-card {
   border-radius: 18px;

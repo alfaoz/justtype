@@ -531,7 +531,8 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
             if (draft.title) setTitle(draft.title);
             draftRestoredRef.current = true;
             setHasUnsavedChanges(true);
-            if (!inShell && !window.matchMedia('(pointer: coarse)').matches) {
+            // An app keeps the draft as a matter of course: only the web says so
+            if (!inShell && !inMac && !window.matchMedia('(pointer: coarse)').matches) {
               setStatus(strings.writer.status.draftRestored);
               setTimeout(() => setStatus('ready'), 3000);
             }
