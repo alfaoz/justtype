@@ -1193,6 +1193,24 @@ body.custom-theme ::-webkit-scrollbar-track {
 .app-header { padding-top: calc(1rem + env(safe-area-inset-top)); }
 @media (min-width: 768px) { .app-header { padding-top: calc(2rem + env(safe-area-inset-top)); } }
 
+/* Inside the Mac app (src/shell.js inMac) the header is the window's title
+   bar: it stands the bar's height with its words beside the traffic lights,
+   and when the window has tabs their bar sits inside it, under the words.
+   The app sets the variables from the window (mac/MainWindow.swift); the
+   fallbacks are macOS 26's. The page itself does not rubber-band, which
+   would pull the header off the bar; the boxes scrolling inside it still do. */
+html[data-mac] .app-header,
+html[data-mac] .page-header {
+  height: calc(var(--mac-bar, 52px) + var(--mac-tabs, 0px) + 1px);
+  padding-top: 0;
+  padding-bottom: var(--mac-tabs, 0px);
+  padding-left: var(--mac-inset, 2rem);
+  flex-shrink: 0;
+  -webkit-user-select: none;
+  user-select: none;
+}
+html[data-mac], html[data-mac] body { overscroll-behavior-y: none; }
+
 /* Inside the iOS shell (src/shell.js). --kb is the keyboard's height while it
    is up, else 0. The header steps aside: its words move to the shell bar at
    the bottom, where the thumb is. */

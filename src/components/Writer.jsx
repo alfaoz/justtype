@@ -108,20 +108,13 @@ const CollabPanelLazy = React.lazy(() => import('./CollabPanel'));
 const shownVersion = inShell ? `${VERSION}-m` : VERSION;
 
 function AboutLink({ href, children, className = 'text-[var(--theme-accent)] hover:underline underline-offset-2 transition-colors' }) {
-  // The app has no second tab: its own pages open in place (a new tab would
-  // go to iOS as a capacitor:// address nothing can open)
-  const inPlace = (e) => {
-    if (!inShell || !href.startsWith('/')) return;
-    e.preventDefault();
-    window.history.pushState({}, '', href);
-    window.dispatchEvent(new PopStateEvent('popstate'));
-  };
+  // In the apps, the app's own pages open in the app: in place on the phone
+  // (src/shellMenu.js), as a tab on the Mac (mac/MainWindow.swift)
   return (
     <a
       href={href}
       target="_blank"
       rel="noopener noreferrer"
-      onClick={inPlace}
       className={className}
     >
       {children}

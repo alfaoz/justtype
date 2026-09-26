@@ -137,17 +137,56 @@ export async function startGoogleSignIn() {
   if (query) window.location.replace(`/${query}`);
 }
 
-// A page asking for a new window (terms, privacy, verify) opens in Safari's
-// sheet over the app. Left alone, the web view hands its own capacitor://
-// address to whatever other app claims that scheme.
+// The app's own pages (a shared slate, terms, what's new), at the app's
+// address or the public site's, open in place: the shell's bar takes you
+// back. Any other page asking for a new window opens in Safari's sheet over
+// the app. Left alone, the web view hands its own capacitor:// address to
+// whatever other app claims that scheme, and loads the website itself over
+// the app for a justtype.io link. /verify is about what the website serves,
+// so it stays in Safari. The Mac app makes the same call natively
+// (mac/MainWindow.swift appPage) and opens them as tabs.
+const here = (url) => url.protocol === window.location.protocol && url.host === window.location.host;
+
+function appPath(url) {
+  const site = new URL(PUBLIC_URL);
+  const ours = here(url) || (/^https?:$/.test(url.protocol) && (url.host === site.host || url.host === `www.${site.host}`));
+  if (!ours) return null;
+  if (/^\/(api|oauth|auth|collab|\.well-known|assets)\//.test(url.pathname) || url.pathname === '/verify' || /\.\w+$/.test(url.pathname)) return null;
+  return `${url.pathname}${url.search}${url.hash}`;
+}
+
+function openInPlace(path) {
+  window.history.pushState({}, '', path);
+  window.dispatchEvent(new PopStateEvent('popstate'));
+}
+
+function openInSafari(url) {
+  const out = here(url) ? `${PUBLIC_URL}${url.pathname}${url.search}${url.hash}` : url.href;
+  if (!/^https?:/.test(out)) return false;
+  cap.nativePromise('ShellMenu', 'openURL', { url: out }).catch(() => {});
+  return true;
+}
+
+const addressOf = (href) => { try { return new URL(href, window.location.href); } catch { return null; } };
+
 if (canNativeMenu) {
   document.addEventListener('click', (e) => {
-    const link = e.target instanceof Element ? e.target.closest('a[target="_blank"]') : null;
-    if (!link || e.defaultPrevented) return;
-    const url = new URL(link.getAttribute('href') || '', window.location.href);
-    const out = url.origin === window.location.origin ? `${PUBLIC_URL}${url.pathname}${url.search}${url.hash}` : url.href;
-    if (!/^https?:/.test(out)) return;
-    e.preventDefault();
-    cap.nativePromise('ShellMenu', 'openURL', { url: out }).catch(() => {});
+    const link = e.target instanceof Element ? e.target.closest('a[href]') : null;
+    if (!link || e.defaultPrevented || link.hasAttribute('download')) return;
+    const href = link.getAttribute('href');
+    const url = href.startsWith('#') ? null : addressOf(href);
+    if (!url) return;
+    const path = appPath(url);
+    if (path) { e.preventDefault(); openInPlace(path); return; }
+    if (link.target === '_blank' && openInSafari(url)) e.preventDefault();
   });
+  // Pages opened from script: a link inside a slate, a notification's link
+  const open = window.open.bind(window);
+  window.open = (href, ...rest) => {
+    const url = href ? addressOf(String(href)) : null;
+    const path = url && appPath(url);
+    if (path) { openInPlace(path); return null; }
+    if (url && openInSafari(url)) return null;
+    return open(href, ...rest);
+  };
 }
