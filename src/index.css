@@ -1465,19 +1465,8 @@ html[data-mac] :is(.sheet-primary, .sheet-secondary, .sheet-danger, .new-slate-b
   transition: background-color 150ms, filter 150ms;
 }
 html[data-mac] .new-slate-button { min-height: 40px; padding: 0 1.5rem; font-size: 0.9375rem; }
-/* The writer's about and save: the same glass capsules, pressed without a
-   shrink; their shortcuts live in the menu bar, so no hints beside them */
-html[data-mac] .footer-button {
-  height: 28px;
-  padding: 0 12px;
-  border-radius: 999px;
-  color: var(--theme-text);
-  background: color-mix(in srgb, var(--theme-text) 9%, transparent);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--theme-text) 14%, transparent), inset 0 0 0 0.5px color-mix(in srgb, var(--theme-text) 12%, transparent);
-  transition: background-color 150ms;
-}
-html[data-mac] .footer-button:hover { background: color-mix(in srgb, var(--theme-text) 15%, transparent); color: var(--theme-text); }
-html[data-mac] .footer-button:active { scale: none; }
+/* The shortcuts live in the menu bar on the Mac: no hints beside the
+   writer's words (the one beside export ran off the window) */
 html[data-mac] .kbd-hint { display: none; }
 html[data-mac] .sheet-primary:hover { filter: brightness(1.1); }
 html[data-mac] :is(.sheet-secondary, .new-slate-button):hover { background: color-mix(in srgb, var(--theme-text) 15%, transparent); color: var(--theme-text); }

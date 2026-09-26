@@ -3555,7 +3555,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
 
             <button
               onClick={openAbout}
-              className="footer-button hover:text-white transition-colors duration-200"
+              className="hover:text-white transition-colors duration-200"
             >
               {strings.writer.buttons.about}
             </button>
@@ -3661,7 +3661,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
                   }
                   saveSlate({ explicit: true });
                 }}
-                className="footer-button kbd-host hover:text-white transition-all duration-300 active:scale-95 flex items-center"
+                className="kbd-host hover:text-white transition-all duration-300 active:scale-95 flex items-center"
               >
                 <span>{isShared ? 'export' : strings.writer.buttons.save}</span>
                 {token && !isShared && <span className="kbd-hint text-xs leading-none" aria-hidden="true">⌘S</span>}
