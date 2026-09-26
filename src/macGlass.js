@@ -33,12 +33,18 @@ if (macGlass) {
     return id;
   };
 
-  // A theme colour as rgb(), for the app
-  let probe = null;
-  const resolve = (css) => {
-    if (!probe) { probe = document.createElement('span'); probe.style.display = 'none'; document.body.appendChild(probe); }
-    probe.style.color = css;
-    return getComputedStyle(probe).color;
+  // The theme's colours as rgb(), for the app: two hidden probes styled once,
+  // read live (styling them on every report would itself be a change to
+  // report, round and round)
+  const probes = {};
+  const resolve = (name) => {
+    if (!probes[name]) {
+      const probe = document.createElement('span');
+      probe.style.cssText = `display:none;color:var(${name})`;
+      document.body.appendChild(probe);
+      probes[name] = probe;
+    }
+    return getComputedStyle(probes[name]).color;
   };
 
   // How see-through an element is, from its own opacity and every parent's
@@ -78,7 +84,7 @@ if (macGlass) {
   const report = () => {
     const seen = new Map();
     const now = new Map();
-    const colors = { text: resolve('var(--theme-text)'), bg: resolve('var(--theme-bg)') };
+    const colors = { text: resolve('--theme-text'), bg: resolve('--theme-bg') };
     for (const [selector, kind] of CONTROLS) {
       for (const el of document.querySelectorAll(selector)) {
         if (now.has(ids.get(el))) continue;
