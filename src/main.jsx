@@ -7,6 +7,7 @@ import './scale';
 import './reading';
 import './cues';
 import './shell'; // the iOS shell's keyboard inset and page mark, a no-op in a browser
+import './macGlass'; // the Mac app's glass, a no-op anywhere else
 import { applyThemeVariables, themeExists, deviceDefaultTheme } from './themes';
 import { getSlateKey } from './keyStore';
 import { inShell } from './shell';

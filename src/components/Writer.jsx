@@ -3556,6 +3556,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
 
             <button
               onClick={openAbout}
+              data-glass=""
               className="hover:text-white transition-colors duration-200"
             >
               {strings.writer.buttons.about}
@@ -3662,6 +3663,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
                   }
                   saveSlate({ explicit: true });
                 }}
+                data-glass=""
                 className="kbd-host hover:text-white transition-all duration-300 active:scale-95 flex items-center"
               >
                 <span>{isShared ? 'export' : strings.writer.buttons.save}</span>

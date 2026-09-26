@@ -1408,7 +1408,7 @@ export default function App() {
 
   return (
     <div
-      className="h-screen bg-[var(--theme-bg)] text-[var(--theme-text-muted)] font-mono selection:bg-[var(--theme-border)] selection:text-white flex flex-col overflow-hidden"
+      className="app-root h-screen bg-[var(--theme-bg)] text-[var(--theme-text-muted)] font-mono selection:bg-[var(--theme-border)] selection:text-white flex flex-col overflow-hidden"
       onDragEnter={onDragEnter} onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}
     >
       <input ref={importInputRef} type="file" multiple accept=".txt,.md,.markdown,.text,.zip,text/plain,text/markdown,application/zip" className="hidden" onChange={(e) => { runImport([...e.target.files]); e.target.value = ''; }} />
