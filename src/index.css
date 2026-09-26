@@ -1454,7 +1454,7 @@ html[data-mac] .writer-pill:active { scale: none; }
    words stay justtype's. Push buttons are the phone's capsules at a
    pointer's size (filled for the one thing to do, glass for the others,
    red glass for the destructive); text fields are rounded and filled; the
-   two layouts are the system's segmented control; cards are rounded
+   two layouts are a segmented pair; cards are rounded
    material. Sort, show,
    search, import and select keep justtype's own words and lines. */
 html[data-mac] :is(.sheet-primary, .sheet-secondary, .sheet-danger, .new-slate-button) {
@@ -1465,6 +1465,20 @@ html[data-mac] :is(.sheet-primary, .sheet-secondary, .sheet-danger, .new-slate-b
   transition: background-color 150ms, filter 150ms;
 }
 html[data-mac] .new-slate-button { min-height: 40px; padding: 0 1.5rem; font-size: 0.9375rem; }
+/* The writer's about and save: the same glass capsules, pressed without a
+   shrink; their shortcuts live in the menu bar, so no hints beside them */
+html[data-mac] .footer-button {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 999px;
+  color: var(--theme-text);
+  background: color-mix(in srgb, var(--theme-text) 9%, transparent);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--theme-text) 14%, transparent), inset 0 0 0 0.5px color-mix(in srgb, var(--theme-text) 12%, transparent);
+  transition: background-color 150ms;
+}
+html[data-mac] .footer-button:hover { background: color-mix(in srgb, var(--theme-text) 15%, transparent); color: var(--theme-text); }
+html[data-mac] .footer-button:active { scale: none; }
+html[data-mac] .kbd-hint { display: none; }
 html[data-mac] .sheet-primary:hover { filter: brightness(1.1); }
 html[data-mac] :is(.sheet-secondary, .new-slate-button):hover { background: color-mix(in srgb, var(--theme-text) 15%, transparent); color: var(--theme-text); }
 html[data-mac] .sheet-danger:hover { background: color-mix(in srgb, #ef4444 26%, transparent); }
@@ -1477,9 +1491,19 @@ html[data-mac] :is(input:not([type=checkbox], [type=radio], [type=range]), texta
   border-color: color-mix(in srgb, var(--theme-text) 32%, transparent);
   background: color-mix(in srgb, var(--theme-text) 9%, transparent);
 }
-/* The two layouts: the app lays the system's own segmented control over
-   this one (SlateManager); the page's keeps its place */
-html[data-mac] .view-toggle { visibility: hidden; width: 76px; height: 30px; }
+html[data-mac] .view-toggle {
+  height: 28px;
+  padding: 2px;
+  column-gap: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--theme-text) 7%, transparent);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--theme-text) 10%, transparent);
+}
+html[data-mac] .view-toggle > button { height: 24px; padding: 0 10px; border-radius: 999px; }
+html[data-mac] .view-toggle > button[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--theme-text) 16%, transparent);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 25%);
+}
 /* The top of my slates as glass: the list blurs under it on its way up,
    in place of the fade */
 html[data-mac] .slates-bar { background: transparent; }

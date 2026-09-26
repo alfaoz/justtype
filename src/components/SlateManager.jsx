@@ -24,7 +24,7 @@ import { burnAway } from '../burn';
 import { fileAway } from '../archiveMotion';
 import { nativeMenu, canNativeMenu, canMenuPopup, nativeTags } from '../shellMenu';
 import { tap } from '../cues';
-import { inShell, inMac, nativeHost } from '../shell';
+import { inShell, inMac } from '../shell';
 
 // Where the list was left when the writer took over: its filters, search
 // and scroll position, so coming back lands on the same view
@@ -1917,47 +1917,6 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
     return groups;
   }, [filteredAndSortedSlates, ledger]);
 
-  // On the Mac the two layouts are the system's own segmented control (its
-  // glass), laid over this one (mac/NativeBridge.swift LayoutToggle): the page
-  // says where its toggle sits and which layout is on, hides the control
-  // while a modal covers the page, and hears a pick back as jt:layout
-  const toggleRef = useRef(null);
-  useEffect(() => {
-    if (!inMac) return undefined;
-    const pick = (e) => withViewTransition(() => setViewMode(e.detail));
-    window.addEventListener('jt:layout', pick);
-    return () => window.removeEventListener('jt:layout', pick);
-  }, []);
-  useEffect(() => {
-    if (!inMac) return undefined;
-    let last = '';
-    let frame = 0;
-    const place = () => {
-      frame = 0;
-      const r = toggleRef.current?.getBoundingClientRect();
-      const covered = document.querySelector('.fixed.inset-0:is([class*="bg-black"], .animate-modal-overlay, .auth-overlay, .sheet-backdrop)');
-      const at = r && r.width > 0 && !covered
-        ? { x: r.left, y: r.top, width: r.width, height: r.height, grid: viewMode === 'grid' }
-        : { hidden: true };
-      const key = JSON.stringify(at);
-      if (key !== last) { last = key; nativeHost.nativePromise('ShellToggle', 'place', at).catch(() => {}); }
-    };
-    const soon = () => { if (!frame) frame = requestAnimationFrame(place); };
-    soon();
-    const scroller = scrollRef.current;
-    scroller?.addEventListener('scroll', soon, { passive: true });
-    window.addEventListener('resize', soon);
-    const watch = new MutationObserver(soon);
-    watch.observe(document.body, { childList: true, subtree: true });
-    return () => {
-      cancelAnimationFrame(frame);
-      scroller?.removeEventListener('scroll', soon);
-      window.removeEventListener('resize', soon);
-      watch.disconnect();
-      nativeHost.nativePromise('ShellToggle', 'place', { hidden: true }).catch(() => {});
-    };
-  }, [viewMode, slates.length > 0 || sharedSlates.length > 0]);
-
   if (loading) {
     return (
       <div className="flex items-center justify-center h-full">
@@ -2050,7 +2009,7 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
                 </button>
                 {/* The two layouts (desktop only: both are one column on a
                     phone, so there was nothing to switch) */}
-                <span ref={toggleRef} className="view-toggle hidden md:inline-flex items-center gap-x-2 ml-2">
+                <span className="view-toggle hidden md:inline-flex items-center gap-x-2 ml-2">
                   {[
                     ['list', strings.slates.viewToggle.list, <><rect x="1" y="2" width="14" height="2" rx="0.5"/><rect x="1" y="7" width="14" height="2" rx="0.5"/><rect x="1" y="12" width="14" height="2" rx="0.5"/></>],
                     ['grid', strings.slates.viewToggle.grid, <><rect x="1" y="1" width="6" height="6" rx="1"/><rect x="9" y="1" width="6" height="6" rx="1"/><rect x="1" y="9" width="6" height="6" rx="1"/><rect x="9" y="9" width="6" height="6" rx="1"/></>],
