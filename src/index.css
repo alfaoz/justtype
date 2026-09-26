@@ -1501,6 +1501,7 @@ html[data-mac] .slate-item.is-card {
   background: color-mix(in srgb, var(--theme-text) 4%, var(--theme-bg));
   box-shadow: 0 1px 2px rgb(0 0 0 / 18%);
 }
+html[data-mac] .slate-item.is-card h3 { font-size: 0.875rem; line-height: 1.35rem; }
 html[data-mac] .slate-item.is-card:hover { background: color-mix(in srgb, var(--theme-text) 7%, var(--theme-bg)); }
 html[data-mac] .animate-modal-content:not(.auth-card) {
   border-radius: 20px;
