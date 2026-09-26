@@ -245,7 +245,6 @@ const strings = {
       },
       version: (v) => `version ${v}`,
       versionNote: 'nice.', // 4.2.0 only
-      giveFeedback: 'give feedback',
       close: 'close'
     },
     // mobile sheet
@@ -366,7 +365,8 @@ const strings = {
       more: 'more',
       delete: 'delete',
       restore: 'restore',
-      deleteForever: 'delete forever'
+      deleteForever: 'delete forever',
+      newTab: 'open in new tab'
     },
     pin: {
       pin: 'pin',

@@ -37,7 +37,7 @@ import { useIcons } from './iconsPref';
 import { useToast } from './components/Toast';
 import { inShell, inMac } from './shell';
 import { leftyMode } from './lefty';
-import { canNativeBar, canNativePill, setNativeBar, setNativeUpdates, setNativePillAction, hideNativePill, nativeNewSettled, restoreNativePill, startGoogleSignIn } from './shellMenu';
+import { canNativeBar, canNativePill, setNativeBar, setNativeUpdates, setNativePillAction, hideNativePill, nativeNewSettled, restoreNativePill, startGoogleSignIn, macAlerts, useMacConfirm } from './shellMenu';
 
 // Carries the release it announces, so a future version announces itself by
 // bumping this one constant.
@@ -973,6 +973,13 @@ export default function App() {
     setView('writer');
     window.history.pushState({}, '', '/');
   };
+  const logoutTexts = strings.account.sessions.logoutConfirm;
+  useMacConfirm(showLogoutConfirm, () => setShowLogoutConfirm(false), {
+    title: logoutTexts.title,
+    message: authProvider === 'google' || authProvider === 'both' ? `${logoutTexts.message} ${logoutTexts.pinWarning}` : logoutTexts.message,
+    confirm: logoutTexts.confirm,
+    cancel: logoutTexts.cancel,
+  }, handleLogout);
 
   const handleSelectSlate = async (slate) => {
     // Check if current slate needs republish
@@ -1167,6 +1174,10 @@ export default function App() {
         setView('slates');
         setZenMode(false);
         window.history.pushState({}, '', '/slates');
+        break;
+
+      case 'EXPORT_MENU':
+        writerRef.current?.openExportMenu?.();
         break;
 
       case 'PALETTE':
@@ -1828,7 +1839,7 @@ export default function App() {
       )}
 
       {/* Logout Confirmation Modal */}
-      {showLogoutConfirm && (
+      {showLogoutConfirm && !macAlerts && (
         <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-[60] flex items-center justify-center p-4 animate-[modalOverlayIn_0.15s_ease-out]" onClick={() => withViewTransition(() => setShowLogoutConfirm(false))}>
           <div className="bg-[var(--theme-bg-secondary)] border border-[var(--theme-border)] rounded animate-modal-content p-6 max-w-sm w-full animate-[modalContentIn_0.15s_ease-out]" onClick={e => e.stopPropagation()}>
             <h2 className="text-lg text-white mb-2">{strings.account.sessions.logoutConfirm.title}</h2>

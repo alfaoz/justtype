@@ -28,7 +28,7 @@ import { cacheSlate, getCachedSlate, deleteCachedSlate, getPendingFor, queuePend
 import { onSync, watchConnectivity, queueOfflineSave, mergeWithServer, mergeTexts, saveAndUpload, uploadQueued, uploadSettled, withSlateSend } from '../offlineSync';
 import { nearbyPeerCount, onNearbyChange } from '../nearbyState';
 import { SettingsRow, controlLabel } from './SettingsRow';
-import { canNativeMenu, canNativePill, setNativePill, hideNativePill, nativeStatusColor, nativeExportText, nativeExportPDF, canShareLink, shareLink, nativeMenu } from '../shellMenu';
+import { canNativeMenu, canNativePill, setNativePill, hideNativePill, nativeStatusColor, nativeExportText, nativeExportPDF, canShareLink, shareLink, nativeMenu, macAlerts, useMacConfirm } from '../shellMenu';
 import { inShell, inMac, dockClearance, kbHeight } from '../shell';
 import { biometry, hasSecret, readSecret, forgetSecret, rememberSecret, deviceUnlockAsked, turnOnDeviceUnlock, turnOffDeviceUnlock } from '../deviceUnlock';
 import { SunIcon, SizeIcon, EyeIcon, HashIcon, PenIcon, PeopleIcon, ClockIcon, LinkIcon } from './icons';
@@ -1619,6 +1619,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
       setTimeout(() => setHighlightNew(false), 6000);
     },
     openHistory: () => setCollabPanel('history'),
+    openExportMenu: () => setShowExportMenu(true),
     exportAs: (format) => {
       // Behind its gate the slate's text is not here to export
       if (lockGateRef.current) { announceStatus(strings.writer.lock.exportLocked, 2500); return; }
@@ -1878,6 +1879,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
     announceStatus(strings.writer.status.deleted, 2000);
     return { deleted: true };
   };
+  useMacConfirm(showDeleteEmptyModal, () => setShowDeleteEmptyModal(false), { ...strings.writer.deleteEmpty, danger: true }, deleteCurrentSlate);
 
   // Saves run one at a time. A leave-save that arrives while the autosave
   // is in flight waits for it and then finds nothing left to send, instead
@@ -3999,7 +4001,6 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
               <a href="/status" target="_blank" rel="noopener noreferrer" className="mobile-hidden hover:text-white transition-colors">status</a>
               <span className="mobile-hidden opacity-40">·</span>
               <a href="/dev" target="_blank" rel="noopener noreferrer" className="mobile-hidden hover:text-white transition-colors">developers</a>
-              <AboutLink href="/feedback" className="ml-auto whitespace-nowrap text-[var(--theme-text-muted)] hover:text-white transition-colors">{strings.writer.about.giveFeedback}</AboutLink>
             </div>
           </div>
         </div>
@@ -4116,7 +4117,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
       )}
 
       {/* Already Subscribed Modal */}
-      {showDeleteEmptyModal && (
+      {showDeleteEmptyModal && !macAlerts && (
         <div className="fixed inset-0 bg-black/30 backdrop-blur-md animate-modal-overlay flex items-start justify-center z-50 p-4 overflow-y-auto" onClick={() => withViewTransition(() => setShowDeleteEmptyModal(false))}>
           <div className="bg-[var(--theme-bg-secondary)] border border-[var(--theme-border)] rounded animate-modal-content p-6 md:p-8 max-w-md w-full my-auto" onClick={e => e.stopPropagation()}>
             <h2 className="text-lg md:text-xl text-white mb-4">{strings.writer.deleteEmpty.title}</h2>

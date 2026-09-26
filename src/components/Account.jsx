@@ -19,7 +19,7 @@ import { leftyMode } from '../lefty';
 import { generateSalt, deriveKey, wrapKey, unwrapKey, generateRecoveryPhrase, decryptContent, decryptTitle, decryptTags } from '../crypto';
 import { getSlateKey } from '../keyStore';
 import { rewrapLockRecovery } from '../slateLock';
-import { canNativeMenu, nativeExportFile } from '../shellMenu';
+import { canNativeMenu, nativeExportFile, macAlerts, useMacConfirm } from '../shellMenu';
 import { biometry, deviceUnlockPref, turnOnDeviceUnlock, turnOffDeviceUnlock } from '../deviceUnlock';
 import { wordlist } from '../bip39-wordlist';
 import { useToast } from './Toast';
@@ -985,6 +985,16 @@ export function Account({ token, username, userId, email, emailVerified, authPro
       showToast('failed to initiate google linking');
     }
   };
+  // On the Mac these two ask with the Mac's own alert
+  useMacConfirm(showLogoutEverywhereModal, () => setShowLogoutEverywhereModal(false), {
+    ...strings.account.sessions.everywhereModal, danger: true,
+  }, confirmLogoutEverywhere);
+  useMacConfirm(showLinkGoogleModal, () => setShowLinkGoogleModal(false), {
+    title: strings.account.googleAuth.link.modal.title,
+    message: strings.account.googleAuth.link.modal.message,
+    confirm: strings.account.googleAuth.link.modal.continue,
+    cancel: strings.account.googleAuth.link.modal.cancel,
+  }, handleLinkGoogle);
 
   const handleVerifyPin = async () => {
     setNewPasswordError('');
@@ -1872,7 +1882,7 @@ export function Account({ token, username, userId, email, emailVerified, authPro
       )}
 
       {/* Logout Everywhere Confirmation Modal */}
-      {showLogoutEverywhereModal && (
+      {showLogoutEverywhereModal && !macAlerts && (
         <div className="fixed inset-0 bg-black/30 backdrop-blur-md animate-modal-overlay flex items-center justify-center z-50 p-4">
           <div className="bg-[var(--theme-bg-secondary)] border border-[var(--theme-border)] rounded p-6 md:p-8 max-w-md w-full">
             <h2 className="text-lg md:text-xl text-[var(--theme-accent)] mb-4">{strings.account.sessions.everywhereModal.title}</h2>
@@ -1939,7 +1949,7 @@ export function Account({ token, username, userId, email, emailVerified, authPro
       )}
 
       {/* Link Google Confirmation Modal */}
-      {showLinkGoogleModal && (
+      {showLinkGoogleModal && !macAlerts && (
         <div className="fixed inset-0 bg-black/30 backdrop-blur-md animate-modal-overlay flex items-center justify-center z-50 p-4">
           <div className="bg-[var(--theme-bg-secondary)] border border-[var(--theme-border)] rounded p-6 md:p-8 max-w-md w-full">
             <h2 className="text-lg md:text-xl text-[var(--theme-accent)] mb-4">{strings.account.googleAuth.link.modal.title}</h2>

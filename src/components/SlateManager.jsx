@@ -198,7 +198,7 @@ const menuSymbols = new Map([
 
 // The phone's own menu over a list of menu items, from the element given
 async function openNativeItems(anchor, items, onClose) {
-  const id = await nativeMenu(anchor, items.map(({ id, label, danger, icon }) => ({ id, label, danger: Boolean(danger), symbol: menuSymbols.get(icon) || null })));
+  const id = await nativeMenu(anchor, items.map(({ id, label, danger, icon, symbol }) => ({ id, label, danger: Boolean(danger), symbol: symbol || menuSymbols.get(icon) || null })));
   onClose?.();
   const hit = id && items.find(i => i.id === id);
   if (hit) hit.onClick({ stopPropagation() {}, preventDefault() {} });
@@ -301,6 +301,9 @@ function Strike({ on, top }) {
  * The slate menu both layouts share. Own slates get pin/tags/publish/
  * delete; slates shared with me get the two-step leave.
  */
+// A slate in a tab of its own (the Mac app opens the app's own pages as tabs)
+const openInTab = (slate) => window.open(`/slate/${slate.slate_number}`, '_blank');
+
 function slateMenuItems(slate, { onPin, onMoveUp, onMoveDown, onTags, onPublish, onLock, onArchive, onDelete, onRestore, onDeleteForever, onLeave, leaveArmed, onOffload, onCopyToDevice }) {
   const isPinned = Boolean(slate.pinned_at);
   return slate.deleted_at ? [
@@ -309,6 +312,8 @@ function slateMenuItems(slate, { onPin, onMoveUp, onMoveDown, onTags, onPublish,
   ] : slate.shared ? [
     { id: 'leave', label: leaveArmed ? strings.collab.shared.leaveConfirm : strings.collab.shared.leave, icon: LeaveIcon, danger: true, onClick: onLeave },
   ] : [
+    // The Mac app has tabs: a slate can open in one of its own
+    inMac && { id: 'tab', label: strings.slates.menu.newTab, symbol: 'plus.square.on.square', onClick: () => openInTab(slate) },
     { id: 'pin', label: isPinned ? strings.slates.pin.unpin : strings.slates.pin.pin, icon: isPinned ? UnpinIcon : PinIcon, onClick: onPin },
     // A pinned slate can change places with its pinned neighbours
     onMoveUp && { id: 'up', label: strings.slates.pin.moveUp, icon: ArrowUpIcon, onClick: onMoveUp },
@@ -475,7 +480,11 @@ function SlateItem({ slate, layout, onOpen, onTagFilter, menuProps, offline = fa
     </p>
   );
   const unavailable = offline && !slate.available && !slate.local && !slate.shared;
-  const open = unavailable ? undefined : (e) => { if (held.current) { held.current = false; return; } onOpen(e); };
+  const open = unavailable ? undefined : (e) => {
+    if (held.current) { held.current = false; return; }
+    if (inMac && e.metaKey && !slate.shared && !slate.deleted_at) { openInTab(slate); return; }
+    onOpen(e);
+  };
   const unavailableCls = unavailable ? ' slate-unavailable' : '';
   const title = slate.title || strings.slates.untitled;
   const struckCls = slate.deleted_at ? ' opacity-60' : '';

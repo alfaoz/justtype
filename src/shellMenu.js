@@ -10,6 +10,7 @@
 // page carries no Capacitor runtime of its own, so it talks to the plugin
 // through the bridge the shell injects. Nothing here may throw at load: a
 // missing bridge means no native menus, never no app.
+import { useEffect, useRef } from 'react';
 import { inShell, inMac, nativeHost } from './shell';
 import { PUBLIC_URL } from './config';
 
@@ -37,6 +38,28 @@ export async function nativeMenu(anchor, items) {
     console.warn('native menu failed', err);
     return undefined;
   }
+}
+
+// A yes-or-no question as the Mac's own alert, a sheet on the window, in
+// place of the page's modal (mac/NativeBridge.swift ShellAlert): while
+// `open`, the Mac asks; either answer calls `close`, and yes then calls
+// `onConfirm`. `macAlerts` says the page draws no modal of its own for it.
+export const macAlerts = inMac;
+export function useMacConfirm(open, close, { title, message, confirm, cancel, danger = false }, onConfirm) {
+  const latest = useRef(null);
+  latest.current = { close, onConfirm };
+  useEffect(() => {
+    if (!open || !inMac) return undefined;
+    let live = true;
+    nativeHost.nativePromise('ShellAlert', 'confirm', { title, message, confirm, cancel, danger })
+      .catch(() => null)
+      .then((answer) => {
+        if (!live) return;
+        latest.current.close();
+        if (answer?.confirmed) latest.current.onConfirm();
+      });
+    return () => { live = false; };
+  }, [open]);
 }
 
 // A slate's tags in the phone's own sheet (ShellMenuPlugin `tags`).
