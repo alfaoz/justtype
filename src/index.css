@@ -1467,12 +1467,11 @@ html[data-mac] :is(.sheet-primary, .sheet-secondary, .sheet-danger, .new-slate-b
 html[data-mac] .new-slate-button { min-height: 40px; padding: 0 1.5rem; font-size: 0.9375rem; }
 /* The Mac app's real glass on macOS 26 (src/macGlass.js, mac/Glass.swift).
    The controls it draws over the page keep their place here, see-through,
-   so the page lays out and behaves as ever; the writer's two words get room
-   for their capsule. The page's own background is see-through too (the
+   so the page lays out and behaves as ever. The page's own background is see-through too (the
    window gives the theme's colour), so the glass the app lays behind the
    slate cards shows under their words. */
 html[data-mac-glass], html[data-mac-glass] body, html[data-mac-glass] .app-root { background: transparent !important; }
-html[data-mac-glass] :is(.new-slate-button, .sheet-primary, .sheet-secondary, .sheet-danger, [data-glass], .view-toggle, .writer-pill) {
+html[data-mac-glass] :is(.new-slate-button, .sheet-primary, .sheet-secondary, .sheet-danger, .view-toggle, .writer-pill) {
   color: transparent !important;
   background: transparent !important;
   border-color: transparent !important;
@@ -1481,8 +1480,7 @@ html[data-mac-glass] :is(.new-slate-button, .sheet-primary, .sheet-secondary, .s
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
 }
-html[data-mac-glass] :is(.new-slate-button, .sheet-primary, .sheet-secondary, .sheet-danger, [data-glass], .view-toggle, .writer-pill) * { visibility: hidden !important; }
-html[data-mac-glass] [data-glass] { height: 28px; padding: 0 14px; }
+html[data-mac-glass] :is(.new-slate-button, .sheet-primary, .sheet-secondary, .sheet-danger, .view-toggle, .writer-pill) * { visibility: hidden !important; }
 html[data-mac-glass] .slate-item.is-card { background: transparent !important; border-color: transparent !important; box-shadow: none !important; }
 html[data-mac-glass] .slate-item.is-card:hover { background: color-mix(in srgb, var(--theme-text) 4%, transparent) !important; }
 

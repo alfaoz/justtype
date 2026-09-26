@@ -14,7 +14,6 @@ const CONTROLS = [
   ['.sheet-primary', 'primary'],
   ['.sheet-secondary', 'button'],
   ['.sheet-danger', 'danger'],
-  ['[data-glass]', 'button'],
   ['.view-toggle', 'toggle'],
   ['.writer-pill', 'pill'],
 ];
@@ -62,6 +61,18 @@ if (macGlass) {
     return Boolean(hit) && (hit === el || el.contains(hit));
   };
   const round = (n) => Math.round(n * 100) / 100;
+  // What a button says, without what it hides from readers (a shortcut hint)
+  const labelOf = (el) => {
+    let text = '';
+    const walk = (node) => {
+      for (const child of node.childNodes) {
+        if (child.nodeType === 3) text += child.textContent;
+        else if (child.nodeType === 1 && child.getAttribute('aria-hidden') !== 'true') walk(child);
+      }
+    };
+    walk(el);
+    return text.replace(/\s+/g, ' ').trim();
+  };
 
   const last = new Map();
   const report = () => {
@@ -86,7 +97,7 @@ if (macGlass) {
           state.label = el.querySelector('.tabular-nums')?.textContent.trim() || '';
           state.dirty = Boolean(el.querySelector('.bg-orange-400'));
         } else {
-          state.label = el.textContent.replace(/\s+/g, ' ').trim();
+          state.label = labelOf(el);
         }
         now.set(id, state);
       }
