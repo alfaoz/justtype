@@ -3670,10 +3670,10 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
                 <div
                   onMouseEnter={handleSaveMenuEnter}
                   onMouseLeave={handleSaveMenuLeave}
-                  className="absolute bottom-full left-0 mb-2 animate-[fadeInUp_0.15s_ease-out]"
+                  className="absolute bottom-full right-0 mb-2 animate-[fadeInUp_0.15s_ease-out]"
                 >
-                  {/* Flush left with the save word below it: no side padding,
-                      anchored to the save button's left edge */}
+                  {/* Flush right with the save word below it: no side
+                      padding, anchored to the save button's right edge */}
                   <button
                     onClick={() => setShowExportMenu(true)}
                     className="kbd-host py-1.5 hover:text-white transition-colors duration-200 flex items-center whitespace-nowrap"
