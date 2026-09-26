@@ -19,11 +19,18 @@ export const canNativeMenu = Boolean(cap
   && typeof cap.isPluginAvailable === 'function'
   && cap.isPluginAvailable('ShellMenu'));
 
-export async function nativeMenu(anchorEl, items) {
-  if (!canNativeMenu || !anchorEl) return undefined;
-  const r = anchorEl.getBoundingClientRect();
+// The Mac app draws the same menus as its own (mac/NativeBridge.swift), but
+// it is no phone: canNativeMenu stays the phone's (long presses, the share
+// sheet), canMenuPopup is either app drawing a menu. `anchor` is the element
+// the menu hangs from, or a point ({ x, y }) where a right click landed.
+export const canMenuPopup = canNativeMenu || inMac;
+
+export async function nativeMenu(anchor, items) {
+  const host = canNativeMenu ? cap : (inMac ? nativeHost : null);
+  if (!host || !anchor) return undefined;
+  const r = anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : { left: anchor.x, top: anchor.y, width: 0, height: 0 };
   try {
-    const res = await cap.nativePromise('ShellMenu', 'show', { x: r.left, y: r.top, width: r.width, height: r.height, items });
+    const res = await host.nativePromise('ShellMenu', 'show', { x: r.left, y: r.top, width: r.width, height: r.height, items });
     return res?.id ?? null;
   } catch (err) {
     // undefined, not null: the caller falls back to its own menu

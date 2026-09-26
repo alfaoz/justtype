@@ -182,7 +182,6 @@ const strings = {
       linkCopied: 'link copied!',
       privateDraft: 'private draft',
       savedAsPrivate: 'saved as private',
-      savedAs: (n) => `saved as /slate/${n}`,
       deleted: 'moved to trash',
       published: 'published',
       republished: 'republished',

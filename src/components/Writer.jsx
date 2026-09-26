@@ -28,8 +28,8 @@ import { cacheSlate, getCachedSlate, deleteCachedSlate, getPendingFor, queuePend
 import { onSync, watchConnectivity, queueOfflineSave, mergeWithServer, mergeTexts, saveAndUpload, uploadQueued, uploadSettled, withSlateSend } from '../offlineSync';
 import { nearbyPeerCount, onNearbyChange } from '../nearbyState';
 import { SettingsRow, controlLabel } from './SettingsRow';
-import { canNativeMenu, canNativePill, setNativePill, hideNativePill, nativeStatusColor, nativeExportText, nativeExportPDF, canShareLink, shareLink } from '../shellMenu';
-import { inShell, dockClearance, kbHeight } from '../shell';
+import { canNativeMenu, canNativePill, setNativePill, hideNativePill, nativeStatusColor, nativeExportText, nativeExportPDF, canShareLink, shareLink, nativeMenu } from '../shellMenu';
+import { inShell, inMac, dockClearance, kbHeight } from '../shell';
 import { biometry, hasSecret, readSecret, forgetSecret, rememberSecret, deviceUnlockAsked, turnOnDeviceUnlock, turnOffDeviceUnlock } from '../deviceUnlock';
 import { SunIcon, SizeIcon, EyeIcon, HashIcon, PenIcon, PeopleIcon, ClockIcon, LinkIcon } from './icons';
 import { LockPanel } from './LockPanel';
@@ -1607,6 +1607,8 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
         && window.matchMedia('(min-width: 768px)').matches;
       if (desktop) {
         if (!showSettingsMenu) handleToggleMenu();
+      } else if (inMac) {
+        openPillMenu();
       } else {
         setSheetDrag({ y: 0, dragging: false });
         setShowMobileMenu(true);
@@ -2230,8 +2232,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
     } else if (late) {
       return data;
     } else if (creating && data.slate_number != null) {
-      const mobile = inShell || window.matchMedia('(max-width: 767px), (pointer: coarse)').matches;
-      announceStatus(mobile ? 'saved' : strings.writer.status.savedAs(data.slate_number), mobile ? 2000 : 3500);
+      announceStatus('saved', 2000);
     } else if (explicit) {
       announceStatus('saved', 2000);
     } else if (!quiet) {
@@ -3213,6 +3214,12 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
       openAbout();
     }
   };
+  // In a narrow Mac window the pill opens the Mac's own menu over the same
+  // items the phone's pill offers, in place of the touch sheet
+  const openPillMenu = async () => {
+    const id = await nativeMenu(pillRef.current, shellMenuItems());
+    if (id) onShellPick(id);
+  };
   // The latest handler, for the listener below (which is bound once)
   const shellPickRef = useRef(onShellPick);
   shellPickRef.current = onShellPick;
@@ -3690,13 +3697,14 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
       <button
         ref={pillRef}
         onClick={() => {
+          if (inMac) { openPillMenu(); return; }
           if (triggerSwipeRef.current.opened) { triggerSwipeRef.current.opened = false; return; }
           openSheet();
         }}
-        onPointerDown={beginTriggerSwipe}
-        onPointerMove={moveTriggerSwipe}
-        onPointerUp={endTriggerSwipe}
-        onPointerCancel={endTriggerSwipe}
+        onPointerDown={inMac ? undefined : beginTriggerSwipe}
+        onPointerMove={inMac ? undefined : moveTriggerSwipe}
+        onPointerUp={inMac ? undefined : endTriggerSwipe}
+        onPointerCancel={inMac ? undefined : endTriggerSwipe}
         aria-label={strings.writer.mobile.open}
         className={`writer-pill md:hidden fixed right-4 z-40 flex items-center gap-2 h-11 px-4 rounded-full bg-[var(--theme-bg-secondary)]/90 backdrop-blur border border-[var(--theme-border)] text-[var(--theme-text-muted)] shadow-lg active:scale-95 transition-all duration-200 touch-none ${
           showMobileMenu ? 'opacity-0 pointer-events-none' : 'opacity-100'

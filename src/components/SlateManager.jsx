@@ -22,9 +22,9 @@ import { ChoiceRow } from './ChoiceRow';
 import { ScrollRow } from './ScrollRow';
 import { burnAway } from '../burn';
 import { fileAway } from '../archiveMotion';
-import { nativeMenu, canNativeMenu, nativeTags } from '../shellMenu';
+import { nativeMenu, canNativeMenu, canMenuPopup, nativeTags } from '../shellMenu';
 import { tap } from '../cues';
-import { inShell } from '../shell';
+import { inShell, inMac } from '../shell';
 
 // Where the list was left when the writer took over: its filters, search
 // and scroll position, so coming back lands on the same view
@@ -220,7 +220,7 @@ function DotMenu({ isOpen, onToggle, items, small = false }) {
     const h = menuRef.current.offsetHeight + 8;
     setOpenUp(window.innerHeight - r.bottom < h && r.top > h);
   }, [isOpen]);
-  // In the iOS shell the phone draws the menu: the same words, off the dots
+  // In the apps the phone or the Mac draws the menu: the same words, off the dots
   const openNative = (e) => {
     e.stopPropagation();
     e.preventDefault();
@@ -229,7 +229,7 @@ function DotMenu({ isOpen, onToggle, items, small = false }) {
   return (
     <div ref={wrapRef} className="relative flex items-center flex-shrink-0">
       <button
-        onClick={canNativeMenu ? openNative : onToggle}
+        onClick={canMenuPopup ? openNative : onToggle}
         className={`${small ? 'p-0.5' : 'p-1'} rounded hover:bg-[var(--theme-bg-tertiary)] text-[var(--theme-text-dim)] hover:text-[var(--theme-text)] transition-colors`}
         title={strings.slates.menu.more}
       >
@@ -342,6 +342,15 @@ function useHoldMenu(slate, menuProps, off) {
   useEffect(() => stop, []);
   const latest = useRef(null);
   latest.current = { slate, menuProps };
+  // On the Mac a right click opens it where the pointer is, like any list there
+  if (inMac && !off) {
+    return { rowRef, held, holdProps: {
+      onContextMenu: (e) => {
+        e.preventDefault();
+        openNativeItems({ x: e.clientX, y: e.clientY }, slateMenuItems(latest.current.slate, latest.current.menuProps));
+      },
+    } };
+  }
   if (!canNativeMenu || off) return { rowRef, held, holdProps: {} };
   const holdProps = {
     onTouchStart: (e) => {
@@ -1965,14 +1974,14 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={strings.slates.searchPlaceholder}
-                className="flex-1 min-w-0 h-10 bg-transparent border-b border-[var(--theme-border)] px-0 focus:outline-none focus:border-[var(--theme-text-dim)] transition-colors text-[var(--theme-text)] text-sm placeholder-[var(--theme-text-dim)]"
+                className="slates-search flex-1 min-w-0 h-10 bg-transparent border-b border-[var(--theme-border)] px-0 focus:outline-none focus:border-[var(--theme-text-dim)] transition-colors text-[var(--theme-text)] text-sm placeholder-[var(--theme-text-dim)]"
               />
               {/* import, then select: select turns into done in place, so it
                   sits last among the words and nothing before it moves */}
-              <div className="flex items-center gap-x-3 flex-shrink-0 text-xs md:text-sm">
+              <div className="slates-verbs flex items-center gap-x-3 flex-shrink-0 text-xs md:text-sm">
                 {onImport && (
                   <>
-                    <button onClick={onImport} className="inline-flex items-center gap-1.5 text-[var(--theme-text-dim)] hover:text-[var(--theme-text)] transition-colors">
+                    <button onClick={onImport} className="slates-verb inline-flex items-center gap-1.5 text-[var(--theme-text-dim)] hover:text-[var(--theme-text)] transition-colors">
                       <Ico of={ImportIcon} className="w-3.5 h-3.5" />
                       {strings.slates.importer.start}
                     </button>
@@ -1981,14 +1990,14 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
                 )}
                 <button
                   onClick={() => (selecting ? endSelecting() : setSelecting(true))}
-                  className={`inline-flex items-center gap-1.5 transition-colors ${selecting ? 'text-[var(--theme-text)]' : 'text-[var(--theme-text-dim)] hover:text-[var(--theme-text)]'}`}
+                  className={`slates-verb inline-flex items-center gap-1.5 transition-colors ${selecting ? 'text-[var(--theme-text)]' : 'text-[var(--theme-text-dim)] hover:text-[var(--theme-text)]'}`}
                 >
                   <Ico of={SelectIcon} className="w-3.5 h-3.5" />
                   <TextMorph>{selecting ? strings.slates.select.done : strings.slates.select.start}</TextMorph>
                 </button>
                 {/* The two layouts (desktop only: both are one column on a
                     phone, so there was nothing to switch) */}
-                <span className="hidden md:inline-flex items-center gap-x-2 ml-2">
+                <span className="view-toggle hidden md:inline-flex items-center gap-x-2 ml-2">
                   {[
                     ['list', strings.slates.viewToggle.list, <><rect x="1" y="2" width="14" height="2" rx="0.5"/><rect x="1" y="7" width="14" height="2" rx="0.5"/><rect x="1" y="12" width="14" height="2" rx="0.5"/></>],
                     ['grid', strings.slates.viewToggle.grid, <><rect x="1" y="1" width="6" height="6" rx="1"/><rect x="9" y="1" width="6" height="6" rx="1"/><rect x="1" y="9" width="6" height="6" rx="1"/><rect x="9" y="9" width="6" height="6" rx="1"/></>],
@@ -1997,6 +2006,7 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
                       key={mode}
                       onClick={() => withViewTransition(() => setViewMode(mode))}
                       aria-label={title}
+                      aria-pressed={viewMode === mode}
                       className={`p-1 transition-colors ${viewMode === mode ? 'text-[var(--theme-text)]' : 'text-[var(--theme-text-dim)] hover:text-[var(--theme-text)]'}`}
                     >
                       <svg className="w-3.5 h-3.5" viewBox="0 0 16 16" fill="currentColor">{shape}</svg>
