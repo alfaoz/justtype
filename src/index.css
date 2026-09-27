@@ -1487,6 +1487,13 @@ html[data-mac-glass] .slate-item.is-card:hover { background: color-mix(in srgb, 
 /* The shortcuts live in the menu bar on the Mac: no hints beside the
    writer's words (the one beside export ran off the window) */
 html[data-mac] .kbd-hint { display: none; }
+/* My slates and account arrive at once in the Mac app, without the slide
+   and the list's fade. On macOS 26 WebKit can stop putting the page on screen
+   after an entrance animation in a scrolling list (tauri-apps/wry#1848), and
+   under the app's glass that left my slates blank until the window was drawn
+   again; each frame of the fade also moved every card's glass. */
+html[data-mac] .app-main .animate-slide-down,
+html[data-mac] .app-main [class*="animate-[fadeIn"] { animation: none; }
 html[data-mac] .sheet-primary:hover { filter: brightness(1.1); }
 html[data-mac] :is(.sheet-secondary, .new-slate-button):hover { background: color-mix(in srgb, var(--theme-text) 15%, transparent); color: var(--theme-text); }
 html[data-mac] .sheet-danger:hover { background: color-mix(in srgb, #ef4444 26%, transparent); }

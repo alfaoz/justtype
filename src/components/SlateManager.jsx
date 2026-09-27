@@ -508,13 +508,15 @@ function SlateItem({ slate, layout, onOpen, onTagFilter, menuProps, offline = fa
         {/* The title is the card: let it wrap to two lines instead of
             truncating at twenty characters, and gather every piece of meta
             at the bottom edge so the box has a top and a floor rather than
-            three stray lines. */}
+            three stray lines. Every card keeps room for two title lines and
+            a badge line, so the grid's cards come out one size whatever
+            each holds. */}
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-2 min-w-0 flex-1">
             {selecting && <SelectMark selected={selected} />}
             {isPinned && <span className="flex-shrink-0 mt-1"><PinGlyph /></span>}
             <div className="relative min-w-0 text-sm md:text-base">
-              <h3 className={`text-[var(--theme-text)] font-medium line-clamp-2 break-words${struckCls}`}>{title}</h3>
+              <h3 className={`text-[var(--theme-text)] font-medium line-clamp-2 break-words min-h-[2.5rem] md:min-h-[3rem]${struckCls}`}>{title}</h3>
               <Strike on={Boolean(slate.deleted_at)} top="0.72em" />
             </div>
             <span className="mt-1"><TagWords slate={slate} onTagFilter={onTagFilter} /></span>
@@ -524,7 +526,7 @@ function SlateItem({ slate, layout, onOpen, onTagFilter, menuProps, offline = fa
         {snippet}
 
         <div className="mt-auto pt-4 flex flex-col gap-2">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs min-h-4">
             <SlateBadges slate={slate} offline={offline} onCopy={onCopy} onKeep={onKeep} markLast />
           </div>
           <div className="flex items-center justify-between text-xs text-[var(--theme-text-dim)]">
