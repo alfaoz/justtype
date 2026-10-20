@@ -1,3 +1,4 @@
+import { capTitle } from './titles';
 // Client-side encryption using Web Crypto API
 // Format matches server: IV(16) + AuthTag(16) + Ciphertext, AES-256-GCM
 
@@ -163,6 +164,8 @@ export async function decryptBytes(base64Blob, keyBytes) {
 
 // Encrypt a title string. Returns base64 blob.
 export async function encryptTitle(plaintext, slateKeyBytes) {
+  // Stored no longer than it is ever shown (titles.js)
+  plaintext = capTitle(plaintext);
   const enc = new TextEncoder();
   const iv = crypto.getRandomValues(new Uint8Array(IV_LENGTH));
   const cryptoKey = await crypto.subtle.importKey(

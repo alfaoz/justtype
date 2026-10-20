@@ -10,6 +10,8 @@ import { encryptContent, decryptContent, encryptTitle, decryptTitle, encryptTags
 import { useScroll, centerTextareaCaret, liftTextareaCaret } from '../typewriter';
 import { markdownOf, FRONT_MATTER, useFrontMatter, setFrontMatter, nextFrontMatter } from '../exporter';
 import { getSlateKey } from '../keyStore';
+import { slateTitles, knownTitles, matchSlates } from '../slateIndex';
+import { unlinkSlates } from '../slateLinks';
 import { loadHistory, heldHistory, prepareCheckpoint, commitHistory, labelVersion, forgetHistory, enableHistory, disableHistory, noteVersions, warmHistory } from '../history';
 import { publishTheme, withdrawTheme, myThemeStates, fetchCatalog, themeSlate, forgetThemeSlate } from '../themeCatalog';
 import { fetchSharedSlate } from '../collab';
@@ -28,7 +30,7 @@ import { cacheSlate, getCachedSlate, deleteCachedSlate, getPendingFor, queuePend
 import { onSync, watchConnectivity, queueOfflineSave, mergeWithServer, mergeTexts, saveAndUpload, uploadQueued, uploadSettled, withSlateSend } from '../offlineSync';
 import { nearbyPeerCount, onNearbyChange } from '../nearbyState';
 import { SettingsRow, controlLabel } from './SettingsRow';
-import { canNativeMenu, canNativePill, setNativePill, hideNativePill, nativeStatusColor, nativeExportText, nativeExportPDF, canShareLink, shareLink, nativeMenu, macAlerts, useMacConfirm } from '../shellMenu';
+import { canNativeMenu, canNativePill, setNativePill, hideNativePill, canMacPill, setMacPill, nativeStatusColor, nativeExportText, nativeExportPDF, canShareLink, shareLink, nativeMenu, nativeOpenText, macAlerts, useMacConfirm } from '../shellMenu';
 import { inShell, inMac, dockClearance, kbHeight } from '../shell';
 import { biometry, hasSecret, readSecret, forgetSecret, rememberSecret, deviceUnlockAsked, turnOnDeviceUnlock, turnOffDeviceUnlock } from '../deviceUnlock';
 import { SunIcon, SizeIcon, EyeIcon, HashIcon, PenIcon, PeopleIcon, ClockIcon, LinkIcon } from './icons';
@@ -409,6 +411,16 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
   const [threeDotsTransform, setThreeDotsTransform] = useState(0);
   const textareaRef = useRef(null);
   const richEditorRef = useRef(null); // LivePreviewEditor handle ({ focus })
+  // On the Mac the tab is named by the slate: its title, else its first line
+  const tabName = inMac ? ((title || (content || '').split('\n').find((l) => l.trim()) || '').replace(/^#{1,6}\s+/, '').trim().slice(0, 60) || strings.tabs.newSlate) : null;
+  useEffect(() => { if (tabName) document.title = `${strings.tabs.slate} | ${tabName}`; }, [tabName]);
+  // `@` in the rich editor: this account's slates by name, titles decrypted
+  // here; the slate being written is not offered
+  useEffect(() => { if (token && userId) slateTitles(userId).catch(() => {}); }, [token, userId]);
+  const findSlates = useMemo(() => (token && userId ? (q) => {
+    if (!knownTitles(userId).length) slateTitles(userId).catch(() => {});
+    return matchSlates(knownTitles(userId).filter((r) => r.slate_number !== currentSlate?.slate_number), q, 200);
+  } : null), [token, userId, currentSlate?.slate_number]);
   const saveTimeoutRef = useRef(null);
   const saveMenuTimeoutRef = useRef(null);
   const announceRef = useRef(null);
@@ -1286,7 +1298,8 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
     if (c.end) { ta.setSelectionRange(len, len); ta.focus(); if (mainRef.current) mainRef.current.scrollTop = mainRef.current.scrollHeight; }
     else {
       ta.setSelectionRange(Math.min(c.anchor ?? len, len), Math.min(c.head ?? len, len));
-      if (mainRef.current) mainRef.current.scrollTop = c.scroll || 0;
+      if (c.reveal) { ta.focus(); requestAnimationFrame(() => centerTextareaCaret(mainRef.current, ta)); }
+      else if (mainRef.current) mainRef.current.scrollTop = c.scroll || 0;
     }
     caretRestoreRef.current = null;
   }, [isLoading, editorMode, contentFadeKey]);
@@ -1458,7 +1471,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
       if (data.encrypted_tags && slateKey) {
         decryptTags(data.encrypted_tags, collabDocKeyRefForTags(data, slateKey)).then(t => { slateFactsRef.current.tags = Array.isArray(t) ? t : []; }).catch(() => {});
       }
-      if (!caretRestoreRef.current?.end) caretRestoreRef.current = cached?.data?.caret || null;
+      if (!caretRestoreRef.current?.end && !caretRestoreRef.current?.reveal) caretRestoreRef.current = cached?.data?.caret || null;
       if (caretRestoreRef.current && !caretRestoreRef.current.end) richEditorRef.current?.setNextSelection?.(caretRestoreRef.current);
       else if (caretRestoreRef.current?.end) richEditorRef.current?.setNextSelection?.({ anchor: slateContent.length });
       setContent(slateContent);
@@ -1635,6 +1648,28 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
     setFocusMode: (mode) => setFocusMode(mode),
     // The next slate to open lands with its caret at the end
     requestCaretEnd: () => { caretRestoreRef.current = { end: true }; },
+    // The next slate to open lands with this stretch selected, in view
+    requestCaretAt: (offset, length = 0) => {
+      if (!(offset >= 0)) return;
+      caretRestoreRef.current = { anchor: offset, head: offset + length, reveal: true };
+    },
+    isRich: () => editorMode === 'wysiwyg',
+    // Text where the caret is, in either editor (the palette's sums and math)
+    insertText: (text) => {
+      if (editorMode === 'wysiwyg') { richEditorRef.current?.insert?.(text); return; }
+      const ta = textareaRef.current;
+      if (!ta) return;
+      const start = ta.selectionStart ?? content.length;
+      const end = ta.selectionEnd ?? start;
+      setContent(content.slice(0, start) + text + content.slice(end));
+      requestAnimationFrame(() => { ta.focus(); ta.setSelectionRange(start + text.length, start + text.length); });
+    },
+    // The caret at the end of the text, in either editor
+    focusEnd: () => {
+      const ta = textareaRef.current;
+      if (ta) { ta.setSelectionRange(ta.value.length, ta.value.length); ta.focus(); }
+      else richEditorRef.current?.focus();
+    },
     // Tags for the slate the next first save creates
     setPendingTags: (tags) => { pendingTagsRef.current = tags; },
   }));
@@ -2420,10 +2455,10 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
   const exportToTxt = () => {
     if (canNativeMenu) {
       setShowSaveMenu(false);
-      nativeExportText(content, `${title || 'slate'}.txt`).catch(() => announceStatus('export failed', 2500));
+      nativeExportText(unlinkSlates(content), `${title || 'slate'}.txt`).catch(() => announceStatus('export failed', 2500));
       return;
     }
-    const blob = new Blob([content], { type: 'text/plain' });
+    const blob = new Blob([unlinkSlates(content)], { type: 'text/plain' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -2437,7 +2472,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
 
   const exportToMarkdown = () => {
     const f = slateFactsRef.current || {};
-    const markdown = markdownOf({ title, text: content, created: f.created_at, updated: f.updated_at, tags: f.tags || [] }, frontMatter);
+    const markdown = markdownOf({ title, text: unlinkSlates(content), created: f.created_at, updated: f.updated_at, tags: f.tags || [] }, frontMatter);
     if (canNativeMenu) {
       setShowSaveMenu(false);
       nativeExportText(markdown, `${title || 'slate'}.md`).catch(() => announceStatus('export failed', 2500));
@@ -2457,7 +2492,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
 
   const exportToHtml = () => {
     const escapeHtml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    const html = `<!DOCTYPE html>\n<html>\n<head>\n<meta charset="utf-8">\n<title>${escapeHtml(title || 'slate')}</title>\n<style>body{font-family:monospace;max-width:800px;margin:0 auto;padding:40px;line-height:1.6}pre{white-space:pre-wrap;word-wrap:break-word}</style>\n</head>\n<body>\n<pre>${escapeHtml(content)}</pre>\n</body>\n</html>`;
+    const html = `<!DOCTYPE html>\n<html>\n<head>\n<meta charset="utf-8">\n<title>${escapeHtml(title || 'slate')}</title>\n<style>body{font-family:monospace;max-width:800px;margin:0 auto;padding:40px;line-height:1.6}pre{white-space:pre-wrap;word-wrap:break-word}</style>\n</head>\n<body>\n<pre>${escapeHtml(unlinkSlates(content))}</pre>\n</body>\n</html>`;
     const blob = new Blob([html], { type: 'text/html' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -2554,31 +2589,32 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
     URL.revokeObjectURL(url);
   };
 
+  const importThemeText = (text) => {
+    try {
+      const json = JSON.parse(text);
+      const result = addCustomTheme(json);
+      if (result.success) {
+        setTheme(json.id);
+        setThemeImportError(null);
+        setShowThemePicker(false);
+        // Sync custom themes and selected theme to server
+        if (token) {
+          syncCustomThemesToServer();
+          syncThemeToServer(json.id);
+        }
+      } else {
+        setThemeImportError(result.errors.join(', '));
+      }
+    } catch (err) {
+      setThemeImportError('invalid json file');
+    }
+  };
+
   const handleThemeImport = (event) => {
     const file = event.target.files?.[0];
     if (!file) return;
-
     const reader = new FileReader();
-    reader.onload = (e) => {
-      try {
-        const json = JSON.parse(e.target.result);
-        const result = addCustomTheme(json);
-        if (result.success) {
-          setTheme(json.id);
-          setThemeImportError(null);
-          setShowThemePicker(false);
-          // Sync custom themes and selected theme to server
-          if (token) {
-            syncCustomThemesToServer();
-            syncThemeToServer(json.id);
-          }
-        } else {
-          setThemeImportError(result.errors.join(', '));
-        }
-      } catch (err) {
-        setThemeImportError('invalid json file');
-      }
-    };
+    reader.onload = (e) => importThemeText(e.target.result);
     reader.readAsText(file);
     // Reset input so same file can be selected again
     event.target.value = '';
@@ -2649,6 +2685,71 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
       if (token) syncCustomThemesToServer();
     }
   };
+
+  // On the Mac the theme menu is the system's own (glass on macOS 26) with
+  // the same rows: a custom theme opens its own few, the catalog opens its
+  // themes, and the row under the pointer is shown on the page before it is
+  // picked, as here. Importing asks through the Mac's open panel.
+  const openMacThemeMenu = async (anchor) => {
+    const t = strings.writer.themeCatalog;
+    let entries = catalog;
+    if (entries === null) {
+      entries = await Promise.race([fetchCatalog().catch(() => []), new Promise((r) => setTimeout(() => r(null), 800))]);
+      if (entries) setCatalog(entries);
+    }
+    if (token) myThemeStates().then(setThemeStates).catch(() => {});
+    const custom = getThemeIds().filter((id) => isCustomTheme(id));
+    const items = [
+      ...Object.keys(builtInThemes).filter((id) => !hiddenThemes.includes(id)).map((id) => ({ id: `theme:${id}`, label: id, checked: theme === id })),
+      { inline: true, children: custom.map((id) => {
+        const link = themeSlate(id);
+        const state = link ? themeStates[link.slateNumber] : null;
+        return { id: `theme:${id}`, label: id, checked: theme === id, children: [
+          { id: `theme:${id}`, label: id, checked: theme === id },
+          ...(state?.status ? [{ id: 'state', label: `${t[state.status]}${state.note ? ` · ${state.note}` : ''}`, disabled: true }] : []),
+          token ? { id: `publish:${id}`, label: state?.status ? t.resubmit : t.publish } : { id: 'login', label: t.loginToPublish, disabled: true },
+          ...(token && state?.status ? [{ id: `withdraw:${id}`, label: t.withdraw }] : []),
+          { id: `delete:${id}`, label: t.delete, danger: true },
+        ] };
+      }) },
+      { inline: true, children: [
+        { id: 'catalog', label: t.browse, children: entries === null ? [{ id: 'loading', label: t.loading, disabled: true }]
+          : entries.length ? entries.map((e) => ({ id: `catalog:${e.shareId}`, label: `${e.name}  ${t.by(e.author)}` }))
+          : [{ id: 'empty', label: t.empty, disabled: true }] },
+        { id: 'import', label: 'import json', symbol: 'plus' },
+        { id: 'example', label: 'example.json', symbol: 'arrow.down' },
+      ] },
+    ];
+    const entryOf = (shareId) => (entries || []).find((e) => e.shareId === shareId);
+    window.__jtMenuPreview = (id) => {
+      const [kind, key] = (id || '').split(/:(.*)/s);
+      if (kind === 'theme') setPreviewTheme(key);
+      else if (kind === 'catalog' && entryOf(key)) setPreviewTheme(entryOf(key));
+      else if (!id) setPreviewTheme(null);
+    };
+    const picked = await nativeMenu(anchor, items, { preview: true });
+    delete window.__jtMenuPreview;
+    setPreviewTheme(null);
+    const [kind, key] = (picked || '').split(/:(.*)/s);
+    if (kind === 'theme') selectTheme(key);
+    else if (kind === 'catalog' && entryOf(key)) handleUseCatalogTheme(entryOf(key));
+    else if (kind === 'publish') handlePublishTheme(key);
+    else if (kind === 'withdraw') handleWithdrawTheme(key);
+    else if (kind === 'delete') handleDeleteTheme(key);
+    else if (kind === 'example') downloadExampleTheme();
+    else if (kind === 'import') {
+      const file = await nativeOpenText(['json']);
+      if (file) importThemeText(file.text);
+    }
+  };
+
+  // With no popover on the Mac to hold it, an import or publish that failed
+  // says so in the Mac's own alert
+  useEffect(() => {
+    if (!inMac || !themeImportError) return;
+    window.alert(themeImportError);
+    setThemeImportError(null);
+  }, [themeImportError]);
 
   const cyclePunto = () => {
     setPunto(nextPunto(punto));
@@ -3139,7 +3240,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
   // The settings row renders from one control model (see SettingsRow.jsx)
   const stripControls = {
     device: [
-      { id: 'theme', icon: SunIcon, label: 'theme', kind: 'menu', value: theme, options: getThemeIds(), onSet: selectTheme, onOpen: (e) => { anchorPopover(e); toggleTheme(); } },
+      { id: 'theme', icon: SunIcon, label: 'theme', kind: 'menu', value: theme, options: getThemeIds(), onSet: selectTheme, onOpen: (e) => { if (inMac) { openMacThemeMenu(e.currentTarget); return; } anchorPopover(e); toggleTheme(); } },
       { id: 'size', icon: SizeIcon, label: 'size', kind: 'cycle', value: punto, options: PUNTO_SIZES, onCycle: cyclePunto, onSet: setPunto },
       { id: 'focus', icon: EyeIcon, label: 'focus', kind: 'cycle', value: focusMode === 'auto' ? 'smart' : focusMode, options: ['off', 'on', 'smart'], onCycle: cycleFocus, onSet: (v) => setFocusMode(v === 'smart' ? 'auto' : v) },
       { id: 'counter', icon: HashIcon, label: 'counter', kind: 'toggle', value: showCounter ? 'on' : 'off', onCycle: () => setShowCounter(!showCounter), onSet: (v) => setShowCounter(v === 'on') },
@@ -3217,9 +3318,11 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
       openAbout();
     }
   };
-  // In a narrow Mac window the pill opens the Mac's own menu over the same
-  // items the phone's pill offers, in place of the touch sheet
+  // In a narrow Mac window the pill opens the phone's panel, drawn by the
+  // Mac (PillPanel.swift); before macOS 26, the Mac's own menu over the same
+  // items, in place of the touch sheet
   const openPillMenu = async () => {
+    if (canMacPill) { setMacPill({ items: shellMenuItems(), toggle: true }); return; }
     const id = await nativeMenu(pillRef.current, shellMenuItems());
     if (id) onShellPick(id);
   };
@@ -3227,7 +3330,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
   const shellPickRef = useRef(onShellPick);
   shellPickRef.current = onShellPick;
   useEffect(() => {
-    if (!canNativePill) return undefined;
+    if (!canNativePill && !canMacPill) return undefined;
     const on = (e) => { const id = e.detail?.id ?? e.id; if (id) shellPickRef.current(id); };
     window.addEventListener('shell:pick', on);
     return () => { window.removeEventListener('shell:pick', on); hideNativePill(); };
@@ -3243,6 +3346,15 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
     if (!canNativePill) return;
     setNativePill(JSON.parse(shellPillState));
   }, [shellPillState]);
+  // The Mac's panel the same, kept current while it is open
+  const macPillItems = canMacPill ? JSON.stringify(shellMenuItems()) : '';
+  useEffect(() => {
+    if (canMacPill) setMacPill({ items: JSON.parse(macPillItems) });
+  }, [macPillItems]);
+  // The pill's words: on the Mac, as on the phone, what the page is saying
+  // now in its colour, else the count
+  const pillStatus = inMac && status !== 'ready' ? status : '';
+  const pillWords = pillStatus || (showCounter ? strings.writer.mobile.words(wordCount) : '');
   // Focus mode: the footer chrome fades out and comes back under the pointer.
   // The about/save group also folds to zero width so the status slot sits at
   // the right edge, and glides back left as the group unfolds; the left
@@ -3312,6 +3424,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
               centerCaret={scrollMode === 'centered'}
               className={scrollMode === 'centered' ? 'pb-[50vh]' : ''} // room to centre the last line
               initialSelection={caretRestoreRef.current && !caretRestoreRef.current.end ? caretRestoreRef.current : null}
+              findSlates={findSlates}
             />
           </React.Suspense>
         ) : (
@@ -3709,14 +3822,16 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
         onPointerUp={inMac ? undefined : endTriggerSwipe}
         onPointerCancel={inMac ? undefined : endTriggerSwipe}
         aria-label={strings.writer.mobile.open}
+        data-label={pillWords}
+        data-tone={pillStatus ? `rgb(${nativeStatusColor(statusTone(pillStatus)).join(', ')})` : undefined}
         className={`writer-pill md:hidden fixed right-4 z-40 flex items-center gap-2 h-11 px-4 rounded-full bg-[var(--theme-bg-secondary)]/90 backdrop-blur border border-[var(--theme-border)] text-[var(--theme-text-muted)] shadow-lg active:scale-95 transition-all duration-200 touch-none ${
           showMobileMenu ? 'opacity-0 pointer-events-none' : 'opacity-100'
         }`}
       >
-        {showCounter && (
-          <TextMorph className="text-sm tabular-nums">{strings.writer.mobile.words(wordCount)}</TextMorph>
+        {pillWords && (
+          <TextMorph className="text-sm tabular-nums">{pillWords}</TextMorph>
         )}
-        {hasUnsavedChanges && token && (
+        {hasUnsavedChanges && token && !inMac && (
           <span className="w-1.5 h-1.5 rounded-full bg-orange-400" aria-hidden="true" />
         )}
         <svg className="w-4 h-4 opacity-70" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
@@ -3974,7 +4089,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
             </div>
 
             {/* support */}
-            <div className="mobile-hidden px-6 py-5 border-t border-[var(--theme-border)] bg-[var(--theme-bg)]">
+            <div className="support-block mobile-hidden px-6 py-5 border-t border-[var(--theme-border)] bg-[var(--theme-bg)]">
               <p className="text-xs text-[var(--theme-text-dim)] leading-relaxed mb-4">
                 {strings.writer.about.support.body}{' '}
                 <a href="/limits" target="_blank" rel="noopener noreferrer" className="text-[var(--theme-text-muted)] hover:text-white underline underline-offset-2 transition-colors">

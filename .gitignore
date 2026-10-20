@@ -52,3 +52,6 @@ recovery/
 # iOS app web build
 dist-app/
 dist-mac/
+
+# Installers served by the server (the Mac app's DMG), never in git
+/downloads/

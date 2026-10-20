@@ -16,6 +16,7 @@ import { SCROLL_MODES, useScroll, setScroll } from '../typewriter';
 import { SWIPE_MODES, useSwipe, setSwipe } from '../swipe';
 import { ICON_MODES, useIcons, setIcons } from '../iconsPref';
 import { leftyMode } from '../lefty';
+import { slateLinksPref } from '../slateLinks';
 import { generateSalt, deriveKey, wrapKey, unwrapKey, generateRecoveryPhrase, decryptContent, decryptTitle, decryptTags } from '../crypto';
 import { getSlateKey } from '../keyStore';
 import { rewrapLockRecovery } from '../slateLock';
@@ -197,6 +198,7 @@ export function Account({ token, username, userId, email, emailVerified, authPro
   const focusLine = lineFocus.use();
   const sounds = soundsPref.use();
   const haptics = hapticsPref.use();
+  const slateLinks = slateLinksPref.use();
   // Face id (or touch id) for locked slates, where this phone has one
   const deviceUnlock = deviceUnlockPref.use();
   const [deviceWord, setDeviceWord] = useState(null);
@@ -1307,7 +1309,7 @@ export function Account({ token, username, userId, email, emailVerified, authPro
 
         {/* Upgrade prompt for free users */}
         {!loadingStorage && storageInfo && !storageInfo.supporterTier && (
-          <div className="mobile-hidden mb-6 border border-[var(--theme-border)] rounded-lg px-4 py-4 bg-[var(--theme-bg-secondary)]">
+          <div className="support-block mobile-hidden mb-6 border border-[var(--theme-border)] rounded-lg px-4 py-4 bg-[var(--theme-bg-secondary)]">
             <p className="text-xs text-[var(--theme-text-dim)] leading-relaxed mb-4">
               {strings.writer.about.support.body}{' '}
               <a href="/limits" target="_blank" rel="noopener noreferrer" className="text-[var(--theme-text-muted)] hover:text-[var(--theme-accent)] underline underline-offset-2 transition-colors">
@@ -1577,6 +1579,11 @@ export function Account({ token, username, userId, email, emailVerified, authPro
           <div className="mobile-hidden">
             <InfoRow label={strings.account.accessibility.icons}>
               <ChoiceRow options={wordOptions(ICON_MODES)} value={icons} onChange={setIcons} />
+            </InfoRow>
+          </div>
+          <div className="mobile-hidden">
+            <InfoRow label={strings.account.accessibility.slateLinks}>
+              <ChoiceRow options={wordOptions(slateLinksPref.values)} value={slateLinks} onChange={slateLinksPref.set} />
             </InfoRow>
           </div>
           <div className="mobile-hidden">

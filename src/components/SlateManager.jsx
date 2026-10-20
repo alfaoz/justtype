@@ -6,6 +6,7 @@ import { useConnectivity, isOnline, reportNetworkFailure } from '../connectivity
 import { cacheList, getCachedList, getCachedSlates, getCachedSlate, getPending, cacheSlate, setKeepOffline, offloadSlate, isLocalSlateNumber, pruneCache, copyPlan, dropStaleCopies } from '../offlineStore';
 import { onSync, withSlateSend } from '../offlineSync';
 import { HoverNote } from './HoverNote';
+import { capTitle } from '../titles';
 import { markdownOf, zipOf, fileNameFor, downloadText, downloadBlob } from '../exporter';
 import { openDocKey as openLockKey } from '../slateLock';
 import { createPortal } from 'react-dom';
@@ -1006,7 +1007,7 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
             }
           }
 
-          const normalizedTitle = (typeof title === 'string' && title.trim()) ? title : strings.slates.untitled;
+          const normalizedTitle = (typeof title === 'string' && title.trim()) ? capTitle(title) : strings.slates.untitled;
           return { ...slate, title: normalizedTitle, tags };
         }));
 
@@ -1032,7 +1033,7 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
         data = data.map(slate => ({
           ...slate,
           title: (typeof slate.title === 'string' && slate.title.trim())
-            ? slate.title
+            ? capTitle(slate.title)
             : (slate.encrypted_title ? strings.slates.lockedTitle : strings.slates.untitled),
           tags: [],
         }));

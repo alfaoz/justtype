@@ -5,12 +5,12 @@
 // browser has seen a gesture.
 import { makePref } from './pref';
 import { onLockChange } from './slateLock';
-import { inShell } from './shell';
+import { inShell, inMac } from './shell';
 
 export const soundsPref = makePref({ key: 'justtype-sounds', values: ['off', 'on'], fallback: 'off' });
 // In the app the phone's own haptics answer, and they start on, as a phone
 // app's do; the web's buzz stays off until asked for
-export const hapticsPref = makePref({ key: 'justtype-haptics', values: ['off', 'on'], fallback: inShell ? 'on' : 'off' });
+export const hapticsPref = makePref({ key: 'justtype-haptics', values: ['off', 'on'], fallback: inShell || inMac ? 'on' : 'off' });
 // Desktop Chrome exposes vibrate() and does nothing with it; the row is only
 // worth showing where there is a hand on the glass
 export const canVibrate = inShell || (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function'
@@ -57,6 +57,8 @@ const sounds = {
   save: (c) => note(c, 1320, 0, 0.06, 0.04, 'triangle'),          // a tick
   unlock: (c) => { note(c, 440, 0, 0.1); note(c, 660, 0.09, 0.16); }, // rising
   lock: (c) => { note(c, 660, 0, 0.1); note(c, 440, 0.09, 0.16); },   // falling
+  tick: (c) => { note(c, 1175, 0, 0.05, 0.035, 'triangle'); note(c, 1760, 0.045, 0.08, 0.03, 'triangle'); },
+  untick: (c) => note(c, 880, 0, 0.06, 0.03, 'triangle'),
 };
 const buzz = { save: 10, unlock: [12, 40, 12], lock: [12, 40, 12] };
 
@@ -90,4 +92,24 @@ if (typeof window !== 'undefined') {
     if (ev.type === 'open' || ev.type === 'unlocked') cue('unlock');
     else if (ev.type === 'locked') cue('lock');
   });
+}
+
+// Something clicking into place (the palette dragged home): the phone's
+// light tap, the Mac trackpad's alignment tap
+export function snapTap() {
+  if (hapticsPref.get() !== 'on') return;
+  if (inShell) nativeHaptic('light');
+  else if (inMac) window.justtypeMac?.nativePromise?.('ShellHaptic', 'tap', {})?.catch?.(() => {});
+}
+
+// A task ticked (or unticked) in the rich editor: a small rising click, and
+// the same tap as a thing clicking into place
+export function tick(done) {
+  if (soundsPref.get() === 'on') {
+    const c = audio();
+    if (c) sounds[done ? 'tick' : 'untick'](c);
+  }
+  if (hapticsPref.get() !== 'on') return;
+  if (inShell) nativeHaptic(done ? 'light' : 'soft');
+  else if (inMac) window.justtypeMac?.nativePromise?.('ShellHaptic', 'tap', {})?.catch?.(() => {});
 }

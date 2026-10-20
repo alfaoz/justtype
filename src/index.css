@@ -1,4 +1,8 @@
 @import "tailwindcss";
+/* The Mac and iOS apps live beside the site (mac/, ios/): none of their
+   words become the site's classes */
+@source not "../mac";
+@source not "../ios";
 /* IBM Plex Mono is self-hosted (fontsource, latin subset): no third-party
    request for the default face, and the offline shell can cache it */
 @import "@fontsource/ibm-plex-mono/latin-300.css";
@@ -1057,6 +1061,39 @@ body.custom-theme ::-webkit-scrollbar-track {
 .wysiwyg-editor .cm-lp-link { color: var(--theme-blue); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .wysiwyg-editor .cm-lp-listmark { color: var(--theme-accent); }
 .wysiwyg-editor .cm-lp-taskmark { color: var(--theme-green); }
+/* A task's box (livePreview.js TaskBoxWidget): an outline, filled with the
+   text colour once ticked; the tick just made pops, draws its check in, and a
+   line sweeps through the task's words as they dim */
+.wysiwyg-editor .cm-lp-task {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 1.05em; height: 1.05em; margin: 0 0.2em 0 0.05em; vertical-align: -0.17em;
+  border-radius: 0.32em;
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--theme-text) 34%, transparent);
+  transition: background-color 0.18s ease, box-shadow 0.18s ease, transform 0.18s cubic-bezier(0.3, 1.5, 0.5, 1);
+}
+.wysiwyg-editor .cm-lp-task.is-live { cursor: pointer; }
+.wysiwyg-editor .cm-lp-task.is-live:hover { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--theme-text) 62%, transparent); }
+.wysiwyg-editor .cm-lp-task.is-live:active { transform: scale(0.86); }
+.wysiwyg-editor .cm-lp-task svg {
+  width: 0.82em; height: 0.82em; fill: none; stroke: var(--theme-bg); stroke-width: 2.3;
+  stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 12; stroke-dashoffset: 12;
+}
+.wysiwyg-editor .cm-lp-task.is-done { background: var(--theme-text); box-shadow: none; }
+.wysiwyg-editor .cm-lp-task.is-done svg { stroke-dashoffset: 0; }
+.wysiwyg-editor .cm-lp-task.is-fresh { animation: task-pop 0.38s cubic-bezier(0.3, 1.6, 0.5, 1); }
+.wysiwyg-editor .cm-lp-task.is-done.is-fresh svg { animation: task-draw 0.26s 0.07s ease-out both; }
+.wysiwyg-editor .cm-lp-task-text.is-done {
+  color: var(--theme-text-dim);
+  background: linear-gradient(currentColor, currentColor) no-repeat 0 55% / 100% 1px;
+  -webkit-box-decoration-break: clone; box-decoration-break: clone;
+}
+.wysiwyg-editor .cm-lp-task-text.is-fresh { animation: task-strike 0.42s 0.1s cubic-bezier(0.4, 0, 0.2, 1) both; }
+@keyframes task-pop { 0% { transform: scale(0.8); } 55% { transform: scale(1.1); } 100% { transform: none; } }
+@keyframes task-draw { from { stroke-dashoffset: 12; } to { stroke-dashoffset: 0; } }
+@keyframes task-strike {
+  from { background-size: 0% 1px; color: var(--theme-text); }
+  to { background-size: 100% 1px; color: var(--theme-text-dim); }
+}
 .wysiwyg-editor .cm-lp-tableheader { font-weight: 600; color: var(--theme-accent); }
 .wysiwyg-editor .cm-lp-hr { color: var(--theme-text-dim); opacity: 0.6; }
 .wysiwyg-readonly .cm-content { min-height: 0; }
@@ -1210,9 +1247,16 @@ html[data-mac] .page-header {
   user-select: none;
 }
 html[data-mac], html[data-mac] body { overscroll-behavior-y: none; }
+/* The title bar keeps its words as they are at every width: a narrow
+   window's header stays as far from the rounded corner, its words as far
+   apart and as big, as a wide one's */
+html[data-mac] :is(.app-header, .page-header) { padding-right: 2rem; }
+html[data-mac] .app-header > :last-child { column-gap: 1.5rem; font-size: 0.875rem; line-height: 1.25rem; }
+html[data-mac] :is(.app-header > :first-child > button, .page-header > a) { font-size: 1.25rem; line-height: 1.75rem; }
 /* In full screen the traffic lights come down with the menu bar into the
-   header's row: its words glide aside for them and back */
-html[data-mac] :is(.app-header, .page-header) { transition: padding-left 200ms ease-out; }
+   header's row: its words glide aside for them and back. Focus still fades
+   the header as on the web (its transition-opacity, which this replaces) */
+html[data-mac] :is(.app-header, .page-header) { transition: padding-left 200ms ease-out, opacity 500ms cubic-bezier(0.4, 0, 0.2, 1); }
 
 /* Inside the iOS shell (src/shell.js). --kb is the keyboard's height while it
    is up, else 0. The header steps aside: its words move to the shell bar at
@@ -1487,13 +1531,38 @@ html[data-mac-glass] .slate-item.is-card:hover { background: color-mix(in srgb, 
 /* The shortcuts live in the menu bar on the Mac: no hints beside the
    writer's words (the one beside export ran off the window) */
 html[data-mac] .kbd-hint { display: none; }
+/* The palette and the @ list: the Mac draws no glass of the page's own. With
+   the system's glass the palette's box is see-through over it, and the page
+   around it is the app's picture of itself, dimmed (Glass.swift backdrop) */
+html[data-mac] .palette, html[data-mac] .slate-mention { background: var(--theme-bg-secondary); -webkit-backdrop-filter: none; backdrop-filter: none; }
+html[data-mac] .command-palette { background: transparent; -webkit-backdrop-filter: none; backdrop-filter: none; }
+/* The system's glass is laid where the box measures: no opening scale on the Mac */
+html[data-mac] .palette { animation: none; }
+html[data-mac-backdrop] body * { visibility: hidden !important; }
+/* The same glass under any box (src/macBackdrop.js: the modals, the
+   notifications): shown alone over the picture, its own ground, blur and
+   dim gone, still while it is on the glass so the glass stays under it; held
+   back until the window has been pictured */
+html[data-mac-backdrop] [data-glass="keep"], html[data-mac-backdrop] [data-glass="keep"] * { visibility: visible !important; }
+html[data-mac-backdrop] [data-glass="keep"] { background: transparent !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important; animation: none !important; }
+html[data-mac-backdrop] [data-glass-box] { background: transparent !important; border-color: transparent !important; box-shadow: none !important; animation: none !important; }
+html[data-mac-backdrop] [data-glass-box] .notice-row:hover { background: color-mix(in srgb, var(--theme-text) 7%, transparent); }
+/* The notifications on the Mac: a corner the glass can follow, and room
+   enough that the words clear it */
+html[data-mac] .notice-panel { border-radius: 16px; }
+html[data-mac] .notice-panel .p-3 { padding: 14px 18px; }
+html[data-mac-glass] [data-glass="wait"], html[data-mac-glass] [data-glass="wait"] * { visibility: hidden !important; }
+html[data-mac-backdrop] .command-palette, html[data-mac-backdrop] .command-palette * { visibility: visible !important; }
+html[data-mac-backdrop] .command-palette { background: transparent; }
+html[data-mac-backdrop] .palette { background: color-mix(in srgb, var(--theme-bg) var(--palette-veil, 0%), transparent); border-color: transparent; border-radius: var(--palette-radius, 18px); box-shadow: 0 0 0 200vmax rgba(0, 0, 0, var(--palette-dim, 0)); animation: none; }
 /* My slates and account arrive at once in the Mac app, without the slide
    and the list's fade. On macOS 26 WebKit can stop putting the page on screen
    after an entrance animation in a scrolling list (tauri-apps/wry#1848), and
    under the app's glass that left my slates blank until the window was drawn
-   again; each frame of the fade also moved every card's glass. */
+   again; each frame of the fade also moved every card's glass. Only the plain
+   fade: the writer's settings strip slides in with fadeInFromLeft. */
 html[data-mac] .app-main .animate-slide-down,
-html[data-mac] .app-main [class*="animate-[fadeIn"] { animation: none; }
+html[data-mac] .app-main [class*="animate-[fadeIn_"] { animation: none; }
 html[data-mac] .sheet-primary:hover { filter: brightness(1.1); }
 html[data-mac] :is(.sheet-secondary, .new-slate-button):hover { background: color-mix(in srgb, var(--theme-text) 15%, transparent); color: var(--theme-text); }
 html[data-mac] .sheet-danger:hover { background: color-mix(in srgb, #ef4444 26%, transparent); }
@@ -1598,6 +1667,8 @@ html[data-shell][data-native-pill] .writer-desktop-footer { display: none; }
 .native-only { display: none; }
 html[data-shell][data-native-bar] .native-only { display: block; }
 html[data-shell] .mobile-hidden { display: none; }
+/* The Mac app keeps the donations out too (about, account) */
+html[data-mac] .support-block { display: none; }
 @media (max-width: 767px), (pointer: coarse) {
   .mobile-hidden { display: none; }
 }
@@ -1646,3 +1717,152 @@ body[data-holding] [data-list-part]:not([data-held]) {
   [data-list-part] { transition: none; }
   [data-held] { transform: none; }
 }
+
+
+/* The command palette (CommandPalette.jsx): glass over the page */
+/* No dim: the page stays as it is around the palette */
+.command-palette { background: transparent; }
+.palette {
+  border-radius: 18px;
+  color: var(--theme-text-muted);
+  background: color-mix(in srgb, var(--theme-bg-secondary) 68%, transparent);
+  -webkit-backdrop-filter: blur(30px) saturate(170%);
+  backdrop-filter: blur(30px) saturate(170%);
+  border: 1px solid color-mix(in srgb, var(--theme-text) 11%, transparent);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 7%, transparent), 0 30px 90px -24px rgba(0, 0, 0, 0.65);
+  animation: palette-in 0.18s cubic-bezier(0.2, 0.9, 0.3, 1.15);
+}
+@keyframes palette-in { from { opacity: 0; transform: translateY(-6px) scale(0.98); } to { opacity: 1; transform: none; } }
+.palette-input { border-bottom: 1px solid color-mix(in srgb, var(--theme-text) 8%, transparent); }
+.palette-input input { font-size: 1.05rem; color: var(--theme-text); }
+.palette-input input::placeholder { color: var(--theme-text-dim); }
+.palette-glyph, .palette-icon, .palette-dim, .palette-label { color: var(--theme-text-dim); }
+.palette-label { letter-spacing: 0.02em; }
+.palette-row { border-radius: 10px; color: var(--theme-text-muted); transition: background-color 0.08s; }
+.palette-row .palette-title { color: inherit; }
+.palette-row.is-selected { background: color-mix(in srgb, var(--theme-text) 9%, transparent); color: var(--theme-text); }
+.palette-row.is-selected .palette-icon { color: var(--theme-text); }
+.palette-row mark { background: color-mix(in srgb, var(--theme-blue) 28%, transparent); color: var(--theme-text); border-radius: 3px; padding: 0 1px; }
+.palette-code { min-width: 9.5rem; color: var(--theme-text); font-size: 0.8rem; }
+.palette kbd, .slate-mention kbd {
+  font-family: inherit; font-size: 11px; line-height: 1; padding: 3px 6px; border-radius: 6px;
+  background: color-mix(in srgb, var(--theme-text) 8%, transparent); color: var(--theme-text-dim);
+}
+.palette-foot { border-top: 1px solid color-mix(in srgb, var(--theme-text) 8%, transparent); color: var(--theme-text-dim); }
+.palette-chip { padding: 3px 9px; border-radius: 999px; color: var(--theme-text-dim); transition: background-color 0.1s, color 0.1s; }
+.palette-chip:hover { color: var(--theme-text); }
+.palette-chip.is-on { background: color-mix(in srgb, var(--theme-text) 10%, transparent); color: var(--theme-text); }
+.palette-chip-key { color: var(--theme-text); }
+.palette-math { color: var(--theme-text); font-size: 0.95rem; max-width: 12rem; overflow: hidden; }
+.palette-pad {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 0 20px;
+  height: 9.5rem; flex-shrink: 0; overflow: hidden;
+  border-bottom: 1px solid color-mix(in srgb, var(--theme-text) 8%, transparent); color: var(--theme-text);
+}
+.palette-pad .katex-display { margin: 0; }
+.palette-pad .katex { font-size: 1.55em; }
+.palette-pad code { font-size: 0.75rem; color: var(--theme-text-dim); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.palette-pad-sum { font-size: 2.2rem; color: var(--theme-text); }
+
+/* @ in the rich editor: the slates it can link, under the caret */
+.slate-mention {
+  position: fixed; z-index: 60; min-width: 220px; max-width: 340px; padding: 5px; border-radius: 12px;
+  background: color-mix(in srgb, var(--theme-bg-secondary) 80%, transparent);
+  -webkit-backdrop-filter: blur(24px) saturate(160%); backdrop-filter: blur(24px) saturate(160%);
+  border: 1px solid color-mix(in srgb, var(--theme-text) 11%, transparent);
+  box-shadow: 0 18px 50px -14px rgba(0, 0, 0, 0.6); font-size: 0.875rem;
+  animation: palette-in 0.12s ease-out;
+}
+.slate-mention-row { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 10px; border-radius: 8px; color: var(--theme-text-muted); text-align: left; }
+.slate-mention-row { height: 2.5rem; }
+.slate-mention-row .truncate { flex: 1; min-width: 0; }
+.slate-mention-row kbd { flex: none; white-space: nowrap; }
+/* Six rows in sight, the rest a scroll away */
+.slate-mention { max-height: calc(6 * 2.5rem + 10px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--theme-text) 22%, transparent) transparent; }
+.slate-mention::-webkit-scrollbar { width: 10px; }
+.slate-mention::-webkit-scrollbar-track { background: transparent; }
+.slate-mention::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--theme-text) 22%, transparent); border-radius: 999px; border: 3px solid transparent; background-clip: padding-box; }
+.slate-mention-row.is-selected { background: color-mix(in srgb, var(--theme-text) 9%, transparent); color: var(--theme-text); }
+.slate-mention-none { padding: 6px 10px; color: var(--theme-text-dim); }
+/* A link to another slate, in the rich editor */
+.wysiwyg-editor .cm-lp-slate {
+  color: var(--theme-text); background: color-mix(in srgb, var(--theme-text) 8%, transparent);
+  border-radius: 4px; padding: 0 3px; cursor: pointer;
+}
+.wysiwyg-editor .cm-lp-slate:hover { background: color-mix(in srgb, var(--theme-text) 14%, transparent); }
+/* The same link while the caret is elsewhere (SlateLinkWidget): its words
+   underlined in the text's own colour, never longer than a line */
+.wysiwyg-editor .cm-lp-slatelink {
+  /* Not a share of the line: the editor sizes its content from what is in
+     it, so a percentage here resolved to nothing and the link's whole words
+     stretched the page sideways */
+  display: inline-block; max-width: min(26em, 70vw); vertical-align: bottom;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--theme-text); cursor: pointer;
+  text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.22em;
+  text-decoration-color: color-mix(in srgb, var(--theme-text) 38%, transparent);
+  transition: text-decoration-color 0.15s ease;
+}
+.wysiwyg-editor .cm-lp-slatelink:hover { text-decoration-color: var(--theme-text); }
+
+/* The palette dragged: it moves by its bar and edges; guides mark where it
+   opens, and the one it clicks back onto glows once */
+.palette .palette-input, .palette .palette-foot { cursor: grab; }
+.palette.is-dragging, .palette.is-dragging * { cursor: grabbing !important; }
+.palette-guides { position: fixed; inset: 0; pointer-events: none; z-index: 1; }
+.palette-guide { position: absolute; opacity: 0.35; transition: opacity 0.15s; }
+.palette-guide.is-v { top: 0; bottom: 0; width: 1px; background: repeating-linear-gradient(to bottom, color-mix(in srgb, var(--theme-text) 30%, transparent) 0 4px, transparent 4px 10px); }
+.palette-guide.is-h { left: 0; right: 0; height: 1px; background: repeating-linear-gradient(to right, color-mix(in srgb, var(--theme-text) 30%, transparent) 0 4px, transparent 4px 10px); }
+.palette-guide.is-met { opacity: 0.6; }
+.palette-guide.is-pulse { animation: guide-pulse 0.6s ease-out; }
+@keyframes guide-pulse {
+  0% { box-shadow: 0 0 0 0 transparent; opacity: 0.35; }
+  25% { box-shadow: 0 0 8px 1px color-mix(in srgb, var(--theme-text) 45%, transparent); opacity: 0.9; }
+  100% { box-shadow: 0 0 0 0 transparent; opacity: 0.6; }
+}
+.palette { position: relative; z-index: 2; }
+
+/* The palette's field is see-through in every theme; its list scrolls with a
+   slim thumb inside the box */
+body .palette .palette-input input { background: transparent !important; border: 0 !important; box-shadow: none !important; }
+.palette-list { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--theme-text) 22%, transparent) transparent; }
+.palette-list::-webkit-scrollbar { width: 10px; }
+.palette-list::-webkit-scrollbar-track { background: transparent; }
+.palette-list::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--theme-text) 22%, transparent); border-radius: 999px; border: 3px solid transparent; background-clip: padding-box; }
+.palette-input, .palette-foot { margin: 0 14px; padding-left: 6px; padding-right: 6px; }
+
+/* The math being written, typeset above it (mathPeek.js): a small glass card
+   that follows the caret; faded while the source does not parse yet. On the
+   Mac with the system's glass the app draws the card, and this one only
+   holds its size. */
+.math-peek {
+  position: fixed; top: 0; left: 0; z-index: 60; pointer-events: none;
+  padding: 10px 16px; border-radius: 14px; font-size: 1.05rem; color: var(--theme-text);
+  max-width: min(90vw, 44rem); overflow: hidden; white-space: nowrap;
+  background: color-mix(in srgb, var(--theme-bg) 58%, transparent);
+  -webkit-backdrop-filter: blur(18px) saturate(1.6); backdrop-filter: blur(18px) saturate(1.6);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--theme-text) 10%, transparent), 0 10px 30px rgba(0, 0, 0, 0.22);
+  opacity: 0; transition: opacity 0.12s ease;
+}
+.math-peek.is-shown { opacity: 1; transition: opacity 0.14s ease, transform 0.12s cubic-bezier(0.2, 0.8, 0.3, 1); }
+.math-peek-face { transition: opacity 0.15s ease; }
+.math-peek.is-stale .math-peek-face { opacity: 0.4; }
+.math-peek .katex-display { margin: 0; }
+html[data-mac] .math-peek { background: var(--theme-bg-secondary); -webkit-backdrop-filter: none; backdrop-filter: none; }
+.math-peek.is-native { visibility: hidden; }
+
+/* Every hover card (hoverCard.js): glass. Frosted on the web; on the Mac
+   with the system's glass the app draws it and the page's copy only holds
+   its place. The same hold, the same tracking, wherever it is. */
+body .hover-card .hover-card-box {
+  border-radius: 12px !important;
+  background: color-mix(in srgb, var(--theme-bg-secondary) 62%, transparent) !important;
+  -webkit-backdrop-filter: blur(22px) saturate(1.7); backdrop-filter: blur(22px) saturate(1.7);
+  border-color: color-mix(in srgb, var(--theme-text) 11%, transparent) !important;
+  box-shadow: 0 12px 34px -10px rgba(0, 0, 0, 0.45) !important;
+}
+html[data-mac] body .hover-card .hover-card-box { background: var(--theme-bg-secondary) !important; -webkit-backdrop-filter: none; backdrop-filter: none; }
+.hover-card.is-native { visibility: hidden; }
+/* Wider before taller: each line of a card stays one line, wrapping only
+   past the window's width */
+body .hover-card .hover-card-box { width: max-content; max-width: calc(100vw - 16px) !important; }

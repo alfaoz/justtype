@@ -100,8 +100,17 @@ if (macGlass) {
         if (kind === 'toggle') {
           state.selected = [...el.querySelectorAll('button')].findIndex((b) => b.getAttribute('aria-pressed') === 'true');
         } else if (kind === 'pill') {
-          state.label = el.querySelector('.tabular-nums')?.textContent.trim() || '';
-          state.dirty = Boolean(el.querySelector('.bg-orange-400'));
+          // Its own words, as the phone's pill gets them (the counter's morph
+          // holds a second, hidden copy of them in the page)
+          state.label = el.dataset.label || '';
+          state.tone = el.dataset.tone || '';
+          // In its words' own size, not the button's
+          const words = el.querySelector('.text-sm');
+          state.size = words ? parseFloat(getComputedStyle(words).fontSize) : 14;
+          // The rest of the theme, for the panel it opens (PillPanel.swift)
+          state.muted = resolve('--theme-text-muted');
+          state.dim = resolve('--theme-text-dim');
+          state.border = resolve('--theme-border');
         } else {
           state.label = labelOf(el);
         }
@@ -155,7 +164,7 @@ if (macGlass) {
   new MutationObserver((records) => { if (records.some((r) => !inEditor(r.target))) kick(); })
     .observe(document.documentElement, {
       subtree: true, childList: true, characterData: true,
-      attributes: true, attributeFilter: ['class', 'style', 'aria-pressed', 'disabled', 'hidden'],
+      attributes: true, attributeFilter: ['class', 'style', 'aria-pressed', 'disabled', 'hidden', 'data-label', 'data-tone'],
     });
 
   // The app's glass was pressed: press the page's element under it

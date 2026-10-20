@@ -70,7 +70,66 @@ export const commands = {
     cli: 'justtype account'
   },
 
+  whatsNew: {
+    id: 'whats-new',
+    aliases: ['changes', 'updates', 'new features', 'release notes'],
+    title: "what's new",
+    description: 'what changed lately',
+    icon: '*',
+    category: 'navigation',
+    context: ['writer', 'slates', 'account'],
+    requiresAuth: false,
+    action: 'NAVIGATE_WHATS_NEW',
+  },
+  feedback: {
+    id: 'feedback',
+    aliases: ['bug', 'report', 'idea', 'contact', 'support'],
+    title: 'feedback',
+    description: 'tell justtype something',
+    icon: '?',
+    category: 'navigation',
+    context: ['writer', 'slates', 'account'],
+    requiresAuth: false,
+    action: 'NAVIGATE_FEEDBACK',
+  },
+  tab: {
+    id: 'new-tab',
+    aliases: ['tab', 'window', 'open tab'],
+    title: 'new tab',
+    description: 'a blank slate in a tab of its own',
+    icon: '+',
+    category: 'navigation',
+    context: ['writer', 'slates', 'account'],
+    requiresAuth: false,
+    macOnly: true,
+    action: 'NEW_TAB',
+  },
+
+  glass: {
+    id: 'glass-settings',
+    aliases: ['glass', 'palette glass', 'tint', 'frost', 'transparency'],
+    title: 'palette glass',
+    description: "tune the palette's glass",
+    icon: 'o',
+    category: 'settings',
+    context: ['writer', 'slates', 'account'],
+    requiresAuth: false,
+    macOnly: true,
+    action: 'GLASS_SETTINGS',
+  },
+
   // Actions
+  select: {
+    id: 'select',
+    aliases: ['select slates', 'choose', 'bulk', 'many'],
+    title: 'select slates',
+    description: 'pick several to export, move or delete',
+    icon: '[',
+    category: 'actions',
+    context: ['writer', 'slates', 'account'],
+    requiresAuth: true,
+    action: 'SELECT_SLATES',
+  },
   save: {
     id: 'save',
     aliases: ['save slate', '!'],
@@ -326,6 +385,9 @@ export function searchCommands(query, context = {}) {
 
     // Check auth requirement
     if (cmd.requiresAuth && !context.token) return false;
+
+    // Mac app only (a native tab)
+    if (cmd.macOnly && !context.mac) return false;
 
     // Check slate requirement
     if (cmd.requiresSlate && !context.currentSlate) return false;

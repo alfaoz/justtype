@@ -1,28 +1,26 @@
 import React, { useState, useRef, useEffect, useLayoutEffect } from 'react';
+import { placeCard, hideGlass, cardClass } from '../hoverCard';
 
 /**
  * A word that reveals a small note when you hover it.
  *
  * Same behaviour as the verify badge's tooltip: a 200ms hold before it appears,
- * the card tracks the cursor, and it flips below the pointer near the top of
- * the viewport and to the left of it near the right edge, so it never opens
- * off-screen. Themed rather than hardcoded, so it works in light as well.
+ * the card tracks the cursor, above it when it fits and below when it does
+ * not, never past an edge (hoverCard.js). Themed rather than hardcoded, so it works in light as well.
  */
 export function HoverNote({ children, note, className = '', plain = false }) {
   const [show, setShow] = useState(false);
   const [pos, setPos] = useState({ x: 0, y: 0 });
-  const [flipX, setFlipX] = useState(false);
   const timeoutRef = useRef(null);
   const cardRef = useRef(null);
+  const boxRef = useRef(null);
 
-  useEffect(() => () => clearTimeout(timeoutRef.current), []);
+  useEffect(() => () => { clearTimeout(timeoutRef.current); hideGlass(); }, []);
 
-  // Measure the card once it exists: past the right edge it opens leftward
+  // Placed once it exists and it can be measured (hoverCard.js)
   useLayoutEffect(() => {
-    if (!show || !cardRef.current) return;
-    const width = cardRef.current.offsetWidth;
-    setFlipX(pos.x + 12 + width > window.innerWidth - 8);
-  }, [show, pos.x, note]);
+    if (show) placeCard(cardRef.current, boxRef.current, pos.x, pos.y);
+  }, [show, pos.x, pos.y, note]);
 
   const updatePos = (e) => setPos({ x: e.clientX, y: e.clientY });
 
@@ -36,21 +34,8 @@ export function HoverNote({ children, note, className = '', plain = false }) {
   const handleLeave = () => {
     clearTimeout(timeoutRef.current);
     setShow(false);
+    hideGlass();
   };
-
-  const style = {
-    position: 'fixed',
-    top: pos.y - 8,
-    transform: 'translateY(-100%)',
-    zIndex: 9999,
-    pointerEvents: 'none',
-  };
-  if (flipX) style.right = window.innerWidth - pos.x + 12;
-  else style.left = pos.x + 12;
-  if (pos.y < 120) {
-    style.transform = 'translateY(8px)';
-    style.top = pos.y + 16;
-  }
 
   return (
     <span
@@ -61,8 +46,8 @@ export function HoverNote({ children, note, className = '', plain = false }) {
     >
       {children}
       {show && (
-        <span style={style} ref={cardRef}>
-          <span className="block bg-[var(--theme-bg-secondary)] border border-[var(--theme-border)] rounded px-3 py-2 text-xs font-mono text-[var(--theme-text-muted)] shadow-lg whitespace-nowrap">
+        <span className={cardClass} style={{ position: 'fixed', left: 0, top: 0, zIndex: 9999, pointerEvents: 'none' }} ref={cardRef}>
+          <span ref={boxRef} className="hover-card-box block bg-[var(--theme-bg-secondary)] border border-[var(--theme-border)] rounded px-3 py-2 text-xs font-mono text-[var(--theme-text-muted)] shadow-lg whitespace-nowrap">
             {note}
           </span>
         </span>

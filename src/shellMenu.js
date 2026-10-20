@@ -26,12 +26,14 @@ export const canNativeMenu = Boolean(cap
 // the menu hangs from, or a point ({ x, y }) where a right click landed.
 export const canMenuPopup = canNativeMenu || inMac;
 
-export async function nativeMenu(anchor, items) {
+// `preview`: the Mac tells the page which row is lit as the pointer moves,
+// through window.__jtMenuPreview(id), and null when the menu closes.
+export async function nativeMenu(anchor, items, { preview = false } = {}) {
   const host = canNativeMenu ? cap : (inMac ? nativeHost : null);
   if (!host || !anchor) return undefined;
   const r = anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : { left: anchor.x, top: anchor.y, width: 0, height: 0 };
   try {
-    const res = await host.nativePromise('ShellMenu', 'show', { x: r.left, y: r.top, width: r.width, height: r.height, items });
+    const res = await host.nativePromise('ShellMenu', 'show', { x: r.left, y: r.top, width: r.width, height: r.height, items, preview });
     return res?.id ?? null;
   } catch (err) {
     // undefined, not null: the caller falls back to its own menu
@@ -39,6 +41,12 @@ export async function nativeMenu(anchor, items) {
     return undefined;
   }
 }
+
+// A text file picked in the Mac's open panel ({ name, text }, or null), for
+// what a file input cannot do after a native menu: it needs a press in the page
+export const nativeOpenText = (types) => (inMac
+  ? nativeHost.nativePromise('ShellMenu', 'openText', { types }).then((r) => (r?.text != null ? r : null)).catch(() => null)
+  : Promise.resolve(null));
 
 // A yes-or-no question as the Mac's own alert, a sheet on the window, in
 // place of the page's modal (mac/NativeBridge.swift ShellAlert): while
@@ -94,6 +102,15 @@ export const setNativePillAction = (data) => (canNativePill ? cap.nativePromise(
 // A new slate is up after a quick new from the pill: its cover can lift
 export const nativeNewSettled = () => (canNativePill ? cap.nativePromise('ShellPill', 'settled', {}).catch(() => {}) : Promise.resolve());
 export const hideNativePill = () => (canNativePill ? cap.nativePromise('ShellPill', 'hide', {}).catch(() => {}) : Promise.resolve());
+
+// In a narrow Mac window the writer's pill opens the panel the phone's pill
+// opens, drawn by the app on the system's glass (mac PillPanel.swift, macOS
+// 26): the page keeps its items current as it does the phone's ({ open } or
+// { toggle } shows it), picks come back as `shell:pick` and the updates
+// tray's as `shell:nav`
+export const canMacPill = Boolean(inMac && nativeHost?.isPluginAvailable?.('ShellGlass'));
+export const setMacPill = (data) => (canMacPill ? nativeHost.nativePromise('ShellGlass', 'pill', data).catch(() => {}) : Promise.resolve());
+export const setMacPillUpdates = (data) => (canMacPill ? nativeHost.nativePromise('ShellGlass', 'pillUpdates', data).catch(() => {}) : Promise.resolve());
 
 // The words at the bottom left, drawn by the phone (ShellBarPlugin): the page
 // sends the words and listens for `shell:nav` on window. The same plugin

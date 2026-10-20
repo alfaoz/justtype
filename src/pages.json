@@ -20,6 +20,11 @@
       "title": "status",
       "description": "is justtype up? live service status and recent incidents."
     },
+    "/mac": {
+      "view": "mac",
+      "title": "mac app",
+      "description": "download justtype for mac."
+    },
     "/dev": {
       "view": "dev",
       "title": "for developers",

@@ -760,6 +760,7 @@ const strings = {
       lineFocus: 'line focus',
       sounds: 'sounds',
       haptics: 'haptics',
+      slateLinks: 'slate links',
       scroll: 'scroll',
       swipe: 'swipe',
       icons: 'icons',
@@ -1117,6 +1118,91 @@ const strings = {
   },
 
   // feedback
+  // The command palette (⌘K) and `@` in the rich editor
+  palette: {
+    placeholder: {
+      all: 'a slate, a command, or a sum',
+      commands: 'a command',
+      slates: 'a slate',
+      math: 'a sum, or math by name',
+      help: 'what the palette does',
+    },
+    sections: {
+      recent: 'recent',
+      slates: 'slates',
+      inside: 'in your slates',
+      commands: 'commands',
+      sum: 'sum',
+      math: 'math',
+      modes: 'ways in',
+      writing: 'in the rich editor',
+      keys: 'keys',
+    },
+    modes: {
+      slates: 'slates',
+      math: 'math',
+      help: 'help',
+      commands: 'commands',
+    },
+    act: {
+      open: 'open',
+      link: 'link here',
+      insert: 'insert',
+      copy: 'copy',
+      tab: 'new tab',
+      back: 'back',
+      close: 'close',
+      move: 'move',
+    },
+    copied: 'copied',
+    nothing: 'nothing by that name',
+    loading: 'looking…',
+    sumOf: (q) => `${q} =`,
+    writeThis: 'this, as math',
+    richOnly: 'math shows in the rich editor',
+    help: [
+      { key: '@', title: 'slates', text: 'open one by name, or link it where you are writing' },
+      { key: '=', title: 'math', text: 'sums worked out, and math by name with how it will look' },
+      { key: '>', title: 'commands', text: 'every command, and nothing else' },
+      { key: '?', title: 'help', text: 'this page' },
+    ],
+    writing: [
+      ['@ and a name', 'links another slate'],
+      ['$ ... $', 'math, as in = above'],
+      ['# heading', 'a heading'],
+      ['**bold**  *italic*', 'emphasis'],
+      ['- [ ] a task', 'a task to tick'],
+      ['> a quote', 'a quote'],
+    ],
+    keys: [
+      ['⌘ K', 'this palette'],
+      ['⌘ N', 'a new slate'],
+      ['⌃ ⌥ ⌘ N', 'a new slate from any app (Mac)'],
+      ['⌘ S', 'save'],
+    ],
+  },
+  // A new slate over one not saved yet (App.jsx handleNewSlate)
+  newSlateAsk: {
+    title: 'save this slate first?',
+    message: "it isn't saved yet. a new slate would replace it.",
+    titleOut: 'discard this slate?',
+    messageOut: "it isn't saved anywhere. a new slate would replace it.",
+    save: 'save it',
+    discard: 'discard',
+    keep: 'keep writing',
+  },
+  // A Mac tab holding a slate with no words yet
+  tabs: { newSlate: 'new slate', slate: 'justtype slate' },
+  // `@` in the rich editor
+  mention: {
+    hint: 'link',
+    none: 'no slate by that name',
+    // A slate link's hover card
+    card: {
+      about: (date, words) => [date && `updated ${date}`, words != null && `${words} ${words === 1 ? 'word' : 'words'}`].filter(Boolean).join(' · '),
+      click: (newTab, key) => (newTab ? `click for a new tab, ${key} click for here` : `click to open here, ${key} click for a new tab`),
+    },
+  },
   feedback: {
     title: 'feedback',
     subtitle: (username) => `hey ${username}, what's on your mind?`,
@@ -1290,6 +1376,18 @@ take care!
     },
     authFooter: (v) => `v${v}`,
     authFooterVerify: 'verify',
+  },
+
+  // /mac, the Mac app's page (MacPage.jsx)
+  mac: {
+    icon: 'justtype for mac',
+    title: 'justtype for mac',
+    built: 'built for mac.',
+    // Under the window, found by closing it with its red light
+    egg: 'lmao',
+    close: 'close the window',
+    download: 'download',
+    meta: (version, size, system) => `${version} · ${size} · macOS ${system} or later`,
   },
 
   status: {

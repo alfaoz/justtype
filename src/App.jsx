@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { Writer } from './components/Writer';
 import { SlateManager } from './components/SlateManager';
 import { PublicViewer } from './components/PublicViewer';
@@ -8,6 +8,7 @@ import { ManageSubscription } from './components/ManageSubscription';
 import { NotFound } from './components/NotFound';
 import { WhatsNewModal } from './components/WhatsNewModal';
 import { CommandPalette } from './components/CommandPalette';
+import { slateLink } from './slateLinks';
 import { DevPortal } from './components/DevPortal';
 import { AuthorizeShare } from './components/AuthorizeShare';
 import { Feedback } from './components/Feedback';
@@ -35,9 +36,13 @@ import { filesFromDataTransfer, itemsFromFiles, importItems } from './importer';
 import { Ico, PenIcon, SlatesIcon, UserIcon } from './components/icons';
 import { useIcons } from './iconsPref';
 import { useToast } from './components/Toast';
-import { inShell, inMac } from './shell';
+import { inShell, inMac, nativeHost } from './shell';
+import { useGlassUnder } from './macBackdrop';
 import { leftyMode } from './lefty';
-import { canNativeBar, canNativePill, setNativeBar, setNativeUpdates, setNativePillAction, hideNativePill, nativeNewSettled, restoreNativePill, startGoogleSignIn, macAlerts, useMacConfirm } from './shellMenu';
+import { canNativeBar, canNativePill, canMacPill, setNativeBar, setNativeUpdates, setMacPillUpdates, setNativePillAction, hideNativePill, nativeNewSettled, restoreNativePill, startGoogleSignIn, macAlerts, useMacConfirm } from './shellMenu';
+
+// The Mac app's page, fetched only when someone opens /mac
+const MacPage = lazy(() => import('./components/MacPage'));
 
 // Carries the release it announces, so a future version announces itself by
 // bumping this one constant.
@@ -74,6 +79,12 @@ export default function App() {
     if (view === 'public') return;
     const page = Object.values(pages.pages).find((entry) => entry.view === view);
     const name = page ? page.title : pages.views[view];
+    // A tab in the Mac app is named by what it holds, not by the app: the
+    // writer names its slate itself (Writer.jsx)
+    if (inMac) {
+      if (view !== 'writer') document.title = name ? `${name} | ${pages.brand}` : pages.brand;
+      return;
+    }
     document.title = name ? `${name} · ${pages.brand}` : pages.home.title;
   }, [view]);
   // Token state is now just a marker - actual auth is via HttpOnly cookie
@@ -174,6 +185,14 @@ export default function App() {
     window.__jtMenu = (action, payload) => commandRef.current?.({ action, payload });
     return () => { delete window.__jtMenu; };
   }, []);
+  // A link to another slate was followed (slateLinks.js): opened here, or in
+  // a tab of its own (the Mac's, or the browser's; the phone has none)
+  const openLinkedRef = useRef(null);
+  useEffect(() => {
+    const on = (e) => openLinkedRef.current?.(e.detail);
+    window.addEventListener('jt:open-slate', on);
+    return () => window.removeEventListener('jt:open-slate', on);
+  }, []);
   // "select slates" from the Mac's menu: my slates opens with select on
   const [selectRequest, setSelectRequest] = useState(0);
 
@@ -246,12 +265,16 @@ export default function App() {
     }
   };
   useEffect(() => {
-    if (!canNativeBar) return undefined;
+    // The Mac's pill panel sends its updates tray here too
+    if (!canNativeBar && !canMacPill) return undefined;
     const on = (e) => { const id = e.detail?.id ?? e.id; if (id) navRef.current(id); };
     window.addEventListener('shell:nav', on);
     return () => window.removeEventListener('shell:nav', on);
   }, []);
   const notificationRef = useRef(null);
+  const notificationPanelRef = useRef(null);
+  // On the Mac the list stands on the system's glass (macBackdrop.js)
+  useGlassUnder(showNotifications, notificationPanelRef, () => setShowNotifications(false));
 
   // Initialize theme on mount - this ensures CSS variables are set for all pages
   // including special pages like /verify, /status, /cli that don't render Writer
@@ -558,9 +581,10 @@ export default function App() {
   };
 
   // The pill's tray keeps its own copy of the list, so it opens at once
+  // (the phone's, and the Mac's panel in a narrow window)
   useEffect(() => {
-    if (!canNativePill) return;
-    setNativeUpdates({
+    if (!canNativePill && !canMacPill) return;
+    (canNativePill ? setNativeUpdates : setMacPillUpdates)({
       title: token ? strings.notifications.title : '',
       empty: strings.notifications.empty,
       unread: unreadCount > 0,
@@ -661,6 +685,8 @@ export default function App() {
         setView('verify');
       } else if (path === '/status') {
         setView('status');
+      } else if (path === '/mac') {
+        setView('mac');
       } else if (path === '/whats-new') {
         setView('whats-new');
       } else if (path.startsWith('/join/')) {
@@ -1006,16 +1032,23 @@ export default function App() {
       handleNewSlate();
       return;
     }
-    await handleNewSlate();
-    setTimeout(() => writerRef.current?.setContent?.(text), 0);
+    await handleNewSlate({ after: () => setTimeout(() => writerRef.current?.setContent?.(text), 0) });
   };
 
-  const handleNewSlate = async () => {
+  // A new slate over one that is not saved yet and holds words: asked first
+  // (save it, discard it, or keep writing). `after` runs once the new slate
+  // is there, whichever way it got there.
+  const [newSlateAsk, setNewSlateAsk] = useState(null);
+  const handleNewSlate = async ({ asked = false, after = null } = {}) => {
     // Check if current slate needs republish
     if (writerRef.current && writerRef.current.needsRepublish()) {
       setPendingNavigation({ type: 'newSlate' });
       setShowRepublishModal(true);
-      return;
+      return false;
+    }
+    if (asked !== true && view === 'writer' && !currentSlate && writerRef.current?.getContent?.()?.trim()) {
+      setNewSlateAsk({ after: typeof after === 'function' ? after : null });
+      return false;
     }
 
     // Save current slate if there are unsaved changes
@@ -1035,7 +1068,34 @@ export default function App() {
     setLoginNudgeDismissed(false);
     setView('writer');
     window.history.pushState({}, '', '/');
+    if (typeof after === 'function') after();
+    return true;
   };
+  const answerNewSlate = async (choice) => {
+    const ask = newSlateAsk;
+    setNewSlateAsk(null);
+    if (!ask || choice === 'keep') return;
+    if (choice === 'save') {
+      try { await writerRef.current?.saveSlate?.(); } catch { return; }
+    }
+    await handleNewSlate({ asked: true, after: ask.after });
+  };
+  useEffect(() => {
+    if (!newSlateAsk || !inMac) return undefined;
+    let live = true;
+    const t = strings.newSlateAsk;
+    nativeHost.nativePromise('ShellAlert', 'confirm', token
+      ? { title: t.title, message: t.message, confirm: t.save, cancel: t.keep, other: t.discard }
+      : { title: t.titleOut, message: t.messageOut, confirm: t.discard, cancel: t.keep, danger: true })
+      .catch(() => null)
+      .then((answer) => {
+        if (!live) return;
+        if (answer?.confirmed) answerNewSlate(token ? 'save' : 'discard');
+        else if (answer?.other) answerNewSlate('discard');
+        else answerNewSlate('keep');
+      });
+    return () => { live = false; };
+  }, [newSlateAsk]);
 
   const handleToggleView = async () => {
     // Check if current slate needs republish
@@ -1154,11 +1214,10 @@ export default function App() {
           writerRef.current?.requestCaretEnd?.();
           await handleSelectSlate(found);
         } else {
-          await handleNewSlate();
-          setTimeout(() => {
+          await handleNewSlate({ after: () => setTimeout(() => {
             writerRef.current?.setPendingTags?.([DAILY_TAG]);
             writerRef.current?.setContent?.(`${todayLine()}\n\n`);
-          }, 0);
+          }, 0) });
         }
         break;
       }
@@ -1166,6 +1225,57 @@ export default function App() {
       case 'NEW_SLATE':
         handleNewSlate();
         break;
+
+      case 'GLASS_SETTINGS':
+        if (inMac) nativeHost.nativePromise('ShellGlass', 'tuning', {}).catch(() => {});
+        break;
+
+      case 'NEW_TAB':
+        if (inMac) window.open('/', '_blank');
+        break;
+
+      case 'NAVIGATE_WHATS_NEW':
+        if (view === 'writer') lastSlateRef.current = currentSlate;
+        setView('whats-new');
+        window.history.pushState({}, '', '/whats-new');
+        break;
+
+      case 'NAVIGATE_FEEDBACK':
+        if (view === 'writer') lastSlateRef.current = currentSlate;
+        setView('feedback');
+        window.history.pushState({}, '', '/feedback');
+        break;
+
+      // Quick capture on the Mac (a shortcut from any app, or text another
+      // app sends): the writer with the caret in a blank slate, the text in
+      // it. A new slate that already holds unsaved words is never wiped:
+      // it is where the writing goes, the text after it.
+      case 'QUICK_SLATE': {
+        const text = cmd.payload || '';
+        const draft = view === 'writer' && !currentSlate ? (writerRef.current?.getContent?.() ?? '') : null;
+        if (draft === null) {
+          await handleNewSlate({ after: text ? () => setTimeout(() => writerRef.current?.setContent?.(text), 0) : null });
+        } else if (text) {
+          writerRef.current?.setContent?.(draft.trim() ? `${draft.replace(/\s+$/, '')}\n\n${text}` : text);
+        }
+        setTimeout(() => writerRef.current?.focusEnd?.(), 50);
+        break;
+      }
+
+      // Text files given to the Mac app (dropped on its icon, or opened
+      // with it): into my slates as an import, or into the writer when no
+      // one is signed in
+      case 'IMPORT_TEXT': {
+        let given = [];
+        try { given = JSON.parse(cmd.payload || '[]'); } catch { given = []; }
+        if (!given.length) break;
+        if (!token) {
+          await handleCommandExecute({ action: 'QUICK_SLATE', payload: given.map(f => f.text).join('\n\n') });
+          break;
+        }
+        runImport(given.map(f => new File([f.text], f.name, { type: 'text/plain' })));
+        break;
+      }
 
       case 'NAVIGATE_SLATES':
         if (view === 'writer') {
@@ -1262,6 +1372,11 @@ export default function App() {
     }
   };
   commandRef.current = handleCommandExecute;
+  openLinkedRef.current = ({ n, tab }) => {
+    if (tab && !inShell) { window.open(`/slate/${n}`, '_blank'); return; }
+    if (currentSlate?.slate_number === n) return;
+    handleSelectSlate({ slate_number: n });
+  };
 
   // Public viewer
   if (view === 'public') {
@@ -1304,6 +1419,10 @@ export default function App() {
 
   if (view === 'status') {
     return <Status />;
+  }
+
+  if (view === 'mac') {
+    return <Suspense fallback={null}><MacPage /></Suspense>;
   }
 
   if (view === 'whats-new') {
@@ -1499,7 +1618,7 @@ export default function App() {
                   )}
                 </button>
                 {showNotifications && (
-                  <div className="absolute top-full right-0 mt-2 w-80 bg-[var(--theme-bg-secondary)] border border-[var(--theme-border)] rounded shadow-2xl z-50 animate-modal-content">
+                  <div ref={notificationPanelRef} className={`absolute top-full right-0 mt-2 w-80 bg-[var(--theme-bg-secondary)] border border-[var(--theme-border)] notice-panel rounded overflow-hidden shadow-2xl z-50 animate-modal-content`}>
                     <div className="p-3 border-b border-[var(--theme-border)]">
                       <span className="text-sm text-white">{strings.notifications.title}</span>
                     </div>
@@ -1510,7 +1629,7 @@ export default function App() {
                         notifications.map(n => (
                           <div
                             key={n.id}
-                            className={`p-3 border-b border-[var(--theme-border-light)] last:border-b-0 hover:bg-[var(--theme-bg-tertiary)] transition-colors ${n.link ? 'cursor-pointer' : ''}`}
+                            className={`notice-row p-3 border-b border-[var(--theme-border-light)] last:border-b-0 hover:bg-[var(--theme-bg-tertiary)] transition-colors ${n.link ? 'cursor-pointer' : ''}`}
                             onClick={() => {
                               if (n.link) {
                                 openNotificationLink(n.link);
@@ -1693,6 +1812,29 @@ export default function App() {
       )}
 
       {/* REPUBLISH WARNING MODAL */}
+      {/* A new slate over unsaved words (the Mac asks with its own sheet) */}
+      {newSlateAsk && !inMac && (
+        <div className="fixed inset-0 bg-black/30 backdrop-blur-md animate-modal-overlay flex items-center justify-center z-50 p-4">
+          <div className="bg-[var(--theme-bg-secondary)] border border-[var(--theme-border)] rounded animate-modal-content p-6 md:p-8 max-w-md w-full">
+            <h2 className="text-lg md:text-xl text-white mb-4">{token ? strings.newSlateAsk.title : strings.newSlateAsk.titleOut}</h2>
+            <p className="text-sm text-[var(--theme-text-dim)] mb-6">{token ? strings.newSlateAsk.message : strings.newSlateAsk.messageOut}</p>
+            <div className="flex gap-3">
+              {token && (
+                <button onClick={() => answerNewSlate('save')} className="flex-1 bg-[var(--theme-bg-tertiary)] text-white px-6 py-3 rounded hover:bg-[var(--theme-border)] transition-colors text-sm">
+                  {strings.newSlateAsk.save}
+                </button>
+              )}
+              <button onClick={() => answerNewSlate('discard')} className="flex-1 border border-[var(--theme-border)] text-[var(--theme-red)] px-6 py-3 rounded hover:bg-[var(--theme-bg-tertiary)] transition-colors text-sm">
+                {strings.newSlateAsk.discard}
+              </button>
+              <button onClick={() => answerNewSlate('keep')} className="flex-1 border border-[var(--theme-border)] text-white px-6 py-3 rounded hover:bg-[var(--theme-bg-tertiary)] transition-colors text-sm">
+                {strings.newSlateAsk.keep}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {showRepublishModal && (
         <div className="fixed inset-0 bg-black/30 backdrop-blur-md animate-modal-overlay flex items-center justify-center z-50 p-4">
           <div className="bg-[var(--theme-bg-secondary)] border border-[var(--theme-border)] rounded animate-modal-content p-6 md:p-8 max-w-md w-full">
@@ -2031,10 +2173,19 @@ export default function App() {
         context={{
           view,
           token,
+          userId,
           currentSlate,
+          rich: showCommandPalette && view === 'writer' && Boolean(writerRef.current?.isRich?.()),
+          mac: inMac,
           isCollab: !!(currentSlate?.is_collab || sharedSlateId)
         }}
         onExecute={handleCommandExecute}
+        onOpenSlate={(row, place) => {
+          if (place?.at >= 0) writerRef.current?.requestCaretAt?.(place.at, place.length);
+          handleSelectSlate({ slate_number: row.slate_number });
+        }}
+        onLinkSlate={(row) => writerRef.current?.insertText?.(`${slateLink(row.title, row.slate_number)} `)}
+        onInsert={(text) => writerRef.current?.insertText?.(text)}
       />
 
     </div>

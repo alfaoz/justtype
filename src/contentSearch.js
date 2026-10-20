@@ -108,3 +108,10 @@ export function findIn(userId, n, q) {
   const after = text.slice(at + q.length, to) + (to < lineEnd ? '…' : '');
   return { count, before, hit: text.slice(at, at + q.length), after };
 }
+
+// Where in the slate's text the query first appears, for opening it there;
+// -1 when it is not here
+export function offsetOf(userId, n, q) {
+  const rec = texts.get(keyOf(userId, n));
+  return rec && q ? rec.text.toLowerCase().indexOf(q) : -1;
+}
