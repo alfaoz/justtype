@@ -1017,8 +1017,12 @@ body.custom-theme ::-webkit-scrollbar-track {
 }
 .wysiwyg-editor .cm-line { padding: 0; }
 .wysiwyg-editor .cm-cursor { border-left-color: var(--theme-text); }
-.wysiwyg-editor .cm-selectionBackground,
-.wysiwyg-editor .cm-content ::selection { background: var(--theme-border) !important; }
+/* Selected text: a wash of the theme's own ink, which reads on every theme
+   (the border colour it used was all but the ground on the dark ones). The
+   editor draws it (drawSelection); the browser's own stays unseen under it */
+.wysiwyg-editor .cm-selectionBackground { background: color-mix(in srgb, var(--theme-text) 24%, transparent) !important; }
+.wysiwyg-editor .cm-content ::selection { background: transparent !important; }
+textarea.writer-column::selection { background: color-mix(in srgb, var(--theme-text) 24%, transparent); }
 .wysiwyg-editor .cm-placeholder { color: var(--theme-text-dim); }
 
 /* dimmed syntax markers - visible only when the caret is inside the element */
@@ -1574,6 +1578,16 @@ html[data-mac] :is(input:not([type=checkbox], [type=radio], [type=range]), texta
 html[data-mac] :is(input:not([type=checkbox], [type=radio], [type=range]), textarea, select).border:focus {
   border-color: color-mix(in srgb, var(--theme-text) 32%, transparent);
   background: color-mix(in srgb, var(--theme-text) 9%, transparent);
+}
+/* On the glass (a modal's box) a field is the glass a shade lighter, with
+   no edge of its own */
+html[data-mac-backdrop] [data-glass-box] :is(input:not([type=checkbox], [type=radio], [type=range]), textarea, select).border {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--theme-text) 7%, transparent);
+}
+html[data-mac-backdrop] [data-glass-box] :is(input:not([type=checkbox], [type=radio], [type=range]), textarea, select).border:focus {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--theme-text) 12%, transparent);
 }
 html[data-mac] .view-toggle {
   height: 28px;

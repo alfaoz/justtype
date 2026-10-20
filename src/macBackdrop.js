@@ -1,8 +1,9 @@
 // The Mac's glass under a box over the page (mac/Glass.swift backdrop): the
 // app pictures the window as it is, lays the system's glass over the picture
 // where the box is, and the page shows only the box above it, its own
-// ground see-through (index.css html[data-mac-backdrop], [data-glass]). No blur and no dim
-// of the page around it: the picture is the page, sharp. The palette, the
+// ground see-through (index.css html[data-mac-backdrop], [data-glass]). No dim
+// of the page around it; a modal's page goes a little out of focus (`blur`),
+// the palette's and the notifications' stays sharp. The palette, the
 // notifications and every modal stand on it; a modal needs nothing of its
 // own, the watcher below finds it as it opens (an overlay that blurs the
 // page) and puts it on the glass. Anywhere else nothing happens.
@@ -12,11 +13,19 @@ import { nativeHost } from './shell';
 
 const glass = (args) => nativeHost.nativePromise('ShellGlass', 'backdrop', args);
 
+// How far a modal's page goes out of focus (points), and how long it takes
+// to come back when the modal closes
+const MODAL_BLUR = 3;
+const REFOCUS_MS = 150;
+// Boxes on the glass right now: the page shows itself again only when none is
+let onGlass = 0;
+
 // `box` goes on the glass, its corner the box's own (`tuned`: the corner the
 // palette's glass settings give, the palette's); `onReady` once the picture
 // is taken and the box may show; `onResize` when the window changes size
-// (the picture is of this size). Returns { resend, close }.
-export function glassUnder(box, { onReady, onResize, tuned = false } = {}) {
+// (the picture is of this size); `blur`, the page around it out of focus
+// by that many points. Returns { resend, close }.
+export function glassUnder(box, { onReady, onResize, tuned = false, blur = 0 } = {}) {
   if (!macGlass || !box) {
     onReady?.();
     return { resend() {}, close() {} };
@@ -26,7 +35,8 @@ export function glassUnder(box, { onReady, onResize, tuned = false } = {}) {
     const r = box.getBoundingClientRect();
     return { x: r.left, y: r.top, width: r.width, height: r.height, radius: tuned ? 0 : parseFloat(getComputedStyle(box).borderTopLeftRadius) || 0 };
   };
-  const send = () => glass({ on: true, rect: rectOf() });
+  const send = () => glass({ on: true, rect: rectOf(), blur });
+  onGlass += 1;
   send()
     .then(() => {
       if (!live) return;
@@ -45,15 +55,21 @@ export function glassUnder(box, { onReady, onResize, tuned = false } = {}) {
     close: () => {
       if (!live) return;
       live = false;
+      onGlass -= 1;
       watch.disconnect();
       window.removeEventListener('resize', resized);
-      // The glass goes with the box; the picture only once the page has
+      // The glass goes with the box (and a softened page comes back into
+      // focus); the page shows itself again after that, unless another box
+      // went on the glass meanwhile; the picture only once the page has
       // drawn itself again, or the window shows nothing for a frame
-      delete document.documentElement.dataset.macBackdrop;
-      glass({ on: false, keepPicture: true }).catch(() => {});
-      requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => {
-        if (!document.documentElement.hasAttribute('data-mac-backdrop')) glass({ on: false }).catch(() => {});
-      }, 80)));
+      glass({ on: false, keepPicture: true, unblur: blur > 0 }).catch(() => {});
+      setTimeout(() => {
+        if (onGlass > 0) return;
+        delete document.documentElement.dataset.macBackdrop;
+        requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => {
+          if (!document.documentElement.hasAttribute('data-mac-backdrop')) glass({ on: false }).catch(() => {});
+        }, 80)));
+      }, blur > 0 ? REFOCUS_MS : 0);
     },
   };
 }
@@ -104,7 +120,7 @@ if (macGlass) {
     if (!box) return null;
     mark(overlay, 'wait');
     box.setAttribute('data-glass-box', '');
-    const handle = glassUnder(box, { onReady: () => mark(overlay, 'keep') });
+    const handle = glassUnder(box, { onReady: () => mark(overlay, 'keep'), blur: MODAL_BLUR });
     // A modal taller than the window scrolls, and the box with it
     const scrolled = () => handle.resend();
     overlay.addEventListener('scroll', scrolled, { passive: true });

@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useLayoutEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { placeCard, hideGlass, cardClass } from '../hoverCard';
 
 /**
@@ -45,12 +46,15 @@ export function HoverNote({ children, note, className = '', plain = false }) {
       className={`${plain ? 'inline-flex items-center' : 'cursor-help underline decoration-dotted underline-offset-4 decoration-[var(--theme-text-dim)]'} hover:text-[var(--theme-accent)] transition-colors ${className}`}
     >
       {children}
-      {show && (
+      {/* In <body>: a box with a transform or a backdrop filter around it
+          (a modal's) would otherwise be what "fixed" is measured from */}
+      {show && createPortal(
         <span className={cardClass} style={{ position: 'fixed', left: 0, top: 0, zIndex: 9999, pointerEvents: 'none' }} ref={cardRef}>
           <span ref={boxRef} className="hover-card-box block bg-[var(--theme-bg-secondary)] border border-[var(--theme-border)] rounded px-3 py-2 text-xs font-mono text-[var(--theme-text-muted)] shadow-lg whitespace-nowrap">
             {note}
           </span>
-        </span>
+        </span>,
+        document.body
       )}
     </span>
   );

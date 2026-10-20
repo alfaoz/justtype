@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useLayoutEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { placeCard, hideGlass, cardClass } from '../hoverCard';
 import { strings } from '../strings';
 
@@ -47,7 +48,9 @@ export function VerifyBadge({ children, className }) {
         {children}
       </a>
 
-      {show && (
+      {/* In <body>: a box with a transform or a backdrop filter around it
+          (a modal's) would otherwise be what "fixed" is measured from */}
+      {show && createPortal(
         <div ref={cardRef} className={cardClass} style={{ position: 'fixed', left: 0, top: 0, zIndex: 9999, pointerEvents: 'none' }}>
           <div ref={boxRef} className="hover-card-box bg-[#1a1a1a] border border-[#333] rounded px-3 py-2 text-xs font-mono shadow-lg" style={{ minWidth: '220px' }}>
             {integrity ? (
@@ -70,7 +73,8 @@ export function VerifyBadge({ children, className }) {
               <span className="text-[#666]">{s.dev}</span>
             )}
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </span>
   );
