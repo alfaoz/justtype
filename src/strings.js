@@ -40,6 +40,14 @@ const strings = {
       update: 'new version · reload',
       updateHint: 'a newer justtype is live. reload to get it'
     },
+    // A file opened with the Mac app (macFile.js)
+    file: {
+      gone: 'the file is gone',
+      // Where the tab's file came from, in the footer's corner
+      from: (app) => `from ${app.toLowerCase()}`,
+      here: 'on this mac',
+      hint: 'saves go into the file, not your account',
+    },
     // The theme picker's catalog: publishing a custom theme for others,
     // and picking one of theirs
     themeCatalog: {

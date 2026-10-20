@@ -37,6 +37,7 @@ import { Ico, PenIcon, SlatesIcon, UserIcon } from './components/icons';
 import { useIcons } from './iconsPref';
 import { useToast } from './components/Toast';
 import { inShell, inMac, nativeHost } from './shell';
+import { fileTab, fileClose } from './macFile';
 import { useGlassUnder } from './macBackdrop';
 import { leftyMode } from './lefty';
 import { canNativeBar, canNativePill, canMacPill, setNativeBar, setNativeUpdates, setMacPillUpdates, setNativePillAction, hideNativePill, nativeNewSettled, restoreNativePill, startGoogleSignIn, macAlerts, useMacConfirm } from './shellMenu';
@@ -169,6 +170,11 @@ export default function App() {
   const [keyboardUp, setKeyboardUp] = useState(false);
   // The writer holds a new slate with words and no first save yet
   const [unsavedDraft, setUnsavedDraft] = useState(false);
+  // The Mac's tab for a file opened with the app (macFile.js): the writer is
+  // on the file until a slate or a new one is put in it
+  const [fileDoc, setFileDoc] = useState(fileTab ? { handle: fileTab } : null);
+  const fileDocRef = useRef(fileDoc);
+  fileDocRef.current = fileDoc;
   const lefty = leftyMode.use();
   // The Mac app asks before it quits or hides its window: the writer's text
   // goes to the device's queue first, and uploads from there
@@ -626,6 +632,8 @@ export default function App() {
         if (slateId && token) {
           // Slates created offline carry a local id until they sync
           const n = slateId.startsWith('local-') ? slateId : parseInt(slateId);
+          // A file's tab takes the slate in place of its file
+          if (fileDocRef.current) leaveFile();
           // The same slate again (this runs again when the session check
           // comes back) keeps its object, so the writer does not load it twice
           setCurrentSlate((prev) => (prev && prev.slate_number === n ? prev : { slate_number: n }));
@@ -711,7 +719,7 @@ export default function App() {
   useEffect(() => {
     if (view === 'writer') {
       // Restore blank slate content
-      if (!currentSlate && blankSlateContentRef.current && writerRef.current) {
+      if (!currentSlate && !fileDocRef.current && blankSlateContentRef.current && writerRef.current) {
         setTimeout(() => {
           if (writerRef.current && blankSlateContentRef.current) {
             writerRef.current.setContent(blankSlateContentRef.current);
@@ -1008,6 +1016,7 @@ export default function App() {
   }, handleLogout);
 
   const handleSelectSlate = async (slate) => {
+    await leaveFile();
     // Check if current slate needs republish
     if (writerRef.current && writerRef.current.needsRepublish()) {
       setPendingNavigation({ type: 'selectSlate', data: slate });
@@ -1039,14 +1048,27 @@ export default function App() {
   // (save it, discard it, or keep writing). `after` runs once the new slate
   // is there, whichever way it got there.
   const [newSlateAsk, setNewSlateAsk] = useState(null);
+  // Off the file: its words go into it first, then the app lets it go and
+  // the tab is an ordinary one. True when there was a file.
+  const leaveFile = async () => {
+    const f = fileDocRef.current;
+    if (!f) return false;
+    await writerRef.current?.saveBeforeNavigate?.();
+    writerRef.current?.letFileGo?.();
+    fileClose(f.handle);
+    fileDocRef.current = null;
+    setFileDoc(null);
+    return true;
+  };
   const handleNewSlate = async ({ asked = false, after = null } = {}) => {
+    const leftFile = await leaveFile();
     // Check if current slate needs republish
     if (writerRef.current && writerRef.current.needsRepublish()) {
       setPendingNavigation({ type: 'newSlate' });
       setShowRepublishModal(true);
       return false;
     }
-    if (asked !== true && view === 'writer' && !currentSlate && writerRef.current?.getContent?.()?.trim()) {
+    if (asked !== true && !leftFile && view === 'writer' && !currentSlate && writerRef.current?.getContent?.()?.trim()) {
       setNewSlateAsk({ after: typeof after === 'function' ? after : null });
       return false;
     }
@@ -1115,7 +1137,7 @@ export default function App() {
       // Only save if there's a currentSlate (existing slate)
       // Don't save blank slates - just preserve content locally
       if (writerRef.current) {
-        if (currentSlate) {
+        if (currentSlate || fileDocRef.current) {
           await writerRef.current.saveBeforeNavigate();
         } else {
           // Preserve blank slate content without saving to server
@@ -1175,7 +1197,7 @@ export default function App() {
         window.history.pushState({}, '', '/');
       } else if (type === 'toggleView') {
         if (writerRef.current) {
-          if (currentSlate) {
+          if (currentSlate || fileDocRef.current) {
             await writerRef.current.saveBeforeNavigate();
           } else {
             const content = writerRef.current.getContent();
@@ -1252,7 +1274,7 @@ export default function App() {
       // it is where the writing goes, the text after it.
       case 'QUICK_SLATE': {
         const text = cmd.payload || '';
-        const draft = view === 'writer' && !currentSlate ? (writerRef.current?.getContent?.() ?? '') : null;
+        const draft = view === 'writer' && !currentSlate && !fileDocRef.current ? (writerRef.current?.getContent?.() ?? '') : null;
         if (draft === null) {
           await handleNewSlate({ after: text ? () => setTimeout(() => writerRef.current?.setContent?.(text), 0) : null });
         } else if (text) {
@@ -1262,24 +1284,19 @@ export default function App() {
         break;
       }
 
-      // Text files given to the Mac app (dropped on its icon, or opened
-      // with it): into my slates as an import, or into the writer when no
-      // one is signed in
-      case 'IMPORT_TEXT': {
-        let given = [];
-        try { given = JSON.parse(cmd.payload || '[]'); } catch { given = []; }
-        if (!given.length) break;
-        if (!token) {
-          await handleCommandExecute({ action: 'QUICK_SLATE', payload: given.map(f => f.text).join('\n\n') });
-          break;
-        }
-        runImport(given.map(f => new File([f.text], f.name, { type: 'text/plain' })));
+      // The file this tab has open changed on disk: another app wrote it,
+      // moved it, or it went (mac/Sources/Justtype/Files.swift)
+      case 'FILE_CHANGED': {
+        let change = null;
+        try { change = JSON.parse(cmd.payload || 'null'); } catch { change = null; }
+        if (change && fileDocRef.current) writerRef.current?.fileChanged?.(change);
         break;
       }
 
       case 'NAVIGATE_SLATES':
         if (view === 'writer') {
           lastSlateRef.current = currentSlate;
+          if (fileDocRef.current) await writerRef.current?.saveBeforeNavigate?.();
         }
         setView('slates');
         setZenMode(false);
@@ -1297,6 +1314,7 @@ export default function App() {
       case 'SELECT_SLATES':
         if (view === 'writer') {
           lastSlateRef.current = currentSlate;
+          if (fileDocRef.current) await writerRef.current?.saveBeforeNavigate?.();
         }
         setView('slates');
         setZenMode(false);
@@ -1467,7 +1485,7 @@ export default function App() {
     }
 
     if (writerRef.current) {
-      if (currentSlate) {
+      if (currentSlate || fileDocRef.current) {
         await writerRef.current.saveBeforeNavigate();
       } else {
         // Preserve blank slate content
@@ -1705,6 +1723,7 @@ export default function App() {
             onOpenAuthModal={() => setShowAuthModal(true)}
             onOpenAsNewSlate={handleOpenAsNewSlate}
             onUnsavedDraft={setUnsavedDraft}
+            fileDoc={fileDoc}
           />
           </WriterEnter>
         )}

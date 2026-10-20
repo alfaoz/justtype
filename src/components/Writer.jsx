@@ -32,6 +32,7 @@ import { nearbyPeerCount, onNearbyChange } from '../nearbyState';
 import { SettingsRow, controlLabel } from './SettingsRow';
 import { canNativeMenu, canNativePill, setNativePill, hideNativePill, canMacPill, setMacPill, nativeStatusColor, nativeExportText, nativeExportPDF, canShareLink, shareLink, nativeMenu, nativeOpenText, macAlerts, useMacConfirm } from '../shellMenu';
 import { inShell, inMac, dockClearance, kbHeight } from '../shell';
+import { fileRead, fileSave, fileHold, richFile } from '../macFile';
 import { biometry, hasSecret, readSecret, forgetSecret, rememberSecret, deviceUnlockAsked, turnOnDeviceUnlock, turnOffDeviceUnlock } from '../deviceUnlock';
 import { SunIcon, SizeIcon, EyeIcon, HashIcon, PenIcon, PeopleIcon, ClockIcon, LinkIcon } from './icons';
 import { LockPanel } from './LockPanel';
@@ -46,7 +47,7 @@ import { openDocKey, onLockChange, relock, relockOthers, touchLock, fetchLockRec
 const statusTone = (status) => {
   const { privateDraft, savedAsPrivate } = strings.writer.status;
   if (status === strings.errors.saveFailed || status === strings.writer.connectivity.notSaved) return 'text-red-400';
-  if (status === privateDraft || status === savedAsPrivate || /\bto resolve$/.test(status)) return 'text-orange-400';
+  if (status === privateDraft || status === savedAsPrivate || status === strings.writer.file.gone || /\bto resolve$/.test(status)) return 'text-orange-400';
   return 'text-green-500';
 };
 // Offline, a failed save is expected and reads as a state, not a failure
@@ -220,12 +221,22 @@ async function pullAppEdits(slateNumber, masterKey) {
 // Tags of a loaded slate sit under its doc key when it is collaborative
 const collabDocKeyRefForTags = (data, slateKey) => (data.is_collab && data.collab_wrapped_key ? unwrapKey(data.collab_wrapped_key, slateKey) : slateKey);
 
-export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, onLogin, onZenModeChange, parentZenMode, onOpenAuthModal, sharedSlateId = null, onOpenAsNewSlate, onUnsavedDraft }, ref) => {
+export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, onLogin, onZenModeChange, parentZenMode, onOpenAuthModal, sharedSlateId = null, onOpenAsNewSlate, onUnsavedDraft, fileDoc = null }, ref) => {
   const [content, setContent] = useState('');
   // Mirrors `content` for effects that must see the value as of *now* rather
   // than as of the render they closed over (see the slate-load effect below).
   const contentRef = useRef('');
   contentRef.current = content;
+  // A file the Mac app opened (macFile.js): the writer edits the file and
+  // nothing about it reaches the account. `fileBaseRef` is the file as last
+  // read or written here, { version, text }: what saves name and merges
+  // start from; null once the file is let go.
+  const inFile = Boolean(fileDoc);
+  const [fileName, setFileName] = useState('');
+  const [fileFrom, setFileFrom] = useState(null);
+  const fileBaseRef = useRef(null);
+  const fileGoneRef = useRef(false);
+  const fileHeldRef = useRef(false);
   const [title, setTitle] = useState('');
   const [status, setStatus] = useState('ready');
   const [zenMode, setZenMode] = useState(false);
@@ -412,15 +423,17 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
   const textareaRef = useRef(null);
   const richEditorRef = useRef(null); // LivePreviewEditor handle ({ focus })
   // On the Mac the tab is named by the slate: its title, else its first line
-  const tabName = inMac ? ((title || (content || '').split('\n').find((l) => l.trim()) || '').replace(/^#{1,6}\s+/, '').trim().slice(0, 60) || strings.tabs.newSlate) : null;
-  useEffect(() => { if (tabName) document.title = `${strings.tabs.slate} | ${tabName}`; }, [tabName]);
+  // and a file's tab by the file's name
+  const tabName = inMac ? (inFile ? fileName : ((title || (content || '').split('\n').find((l) => l.trim()) || '').replace(/^#{1,6}\s+/, '').trim().slice(0, 60) || strings.tabs.newSlate)) : null;
+  useEffect(() => { if (tabName) document.title = inFile ? tabName : `${strings.tabs.slate} | ${tabName}`; }, [tabName, inFile]);
   // `@` in the rich editor: this account's slates by name, titles decrypted
   // here; the slate being written is not offered
   useEffect(() => { if (token && userId) slateTitles(userId).catch(() => {}); }, [token, userId]);
-  const findSlates = useMemo(() => (token && userId ? (q) => {
+  // A file is read by other apps, where a slate's address means nothing
+  const findSlates = useMemo(() => (token && userId && !inFile ? (q) => {
     if (!knownTitles(userId).length) slateTitles(userId).catch(() => {});
     return matchSlates(knownTitles(userId).filter((r) => r.slate_number !== currentSlate?.slate_number), q, 200);
-  } : null), [token, userId, currentSlate?.slate_number]);
+  } : null), [token, userId, currentSlate?.slate_number, inFile]);
   const saveTimeoutRef = useRef(null);
   const saveMenuTimeoutRef = useRef(null);
   const announceRef = useRef(null);
@@ -525,7 +538,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
   // Restore local draft on initial mount (only if no slate is being loaded)
   useEffect(() => {
     // Only restore if we're on a new slate (no currentSlate) and no content yet
-    if (!currentSlate && !sharedSlateId && !content) {
+    if (!currentSlate && !sharedSlateId && !fileDoc && !content) {
       // The draft's editor mode too
       setEditorModeState(draftMode());
       (async () => {
@@ -566,8 +579,8 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
     }
 
     // Only save draft for new slates (not when editing existing ones,
-    // and never for a slate someone shared with us)
-    if (currentSlate || isShared) {
+    // and never for a slate someone shared with us, or a file)
+    if (currentSlate || isShared || fileDoc) {
       return;
     }
 
@@ -705,7 +718,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
   // the slate is already loading, from the same cookie.
   const loadedUnderRef = useRef(null); // { n, checking } of the last load started here
   useEffect(() => {
-    if (isShared) return;
+    if (isShared || fileDoc) return;
     if (currentSlate && token) {
       if (adoptedSlateRef.current != null && adoptedSlateRef.current === currentSlate.slate_number) {
         adoptedSlateRef.current = null;
@@ -1082,6 +1095,11 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
     }
 
     saveTimeoutRef.current = setTimeout(() => {
+      // A file: into the file, emptied or not
+      if (fileDoc) {
+        if (hasUnsavedChanges) saveFile();
+        return;
+      }
       if (hasUnsavedChanges && (content || (currentSlate && !shareUrl))) {
         if (!token) {
           // Not logged in - trigger header nudge instead of modal
@@ -1102,7 +1120,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
     }, 2000);
 
     return () => clearTimeout(saveTimeoutRef.current);
-  }, [content, hasUnsavedChanges, token, currentSlate, shareUrl]);
+  }, [content, hasUnsavedChanges, token, currentSlate, shareUrl, fileDoc]);
 
   // Cleanup nudge timeout on unmount
   useEffect(() => {
@@ -1125,10 +1143,12 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
         setZenMode(false);
       }
 
-      // Cmd/Ctrl + S: Save to account
+      // Cmd/Ctrl + S: Save to account (a file, into the file)
       if (cmdOrCtrl && e.key === 's') {
         e.preventDefault();
-        if (token) {
+        if (fileDoc) {
+          saveFile({ explicit: true });
+        } else if (token) {
           saveSlate({ explicit: true });
         } else {
           onLogin();
@@ -1150,7 +1170,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [content, title, token, currentSlate]);
+  }, [content, title, token, currentSlate, fileDoc]);
 
   // Tab-to-indent handler for textarea
   const handleTextareaKeyDown = (e) => {
@@ -1235,7 +1255,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
   // drafts the preference rides along in localStorage until first save.
   const setEditorMode = (mode) => {
     setEditorModeState(mode);
-    if (isShared) return; // view preference only — not ours to persist
+    if (isShared || fileDoc) return; // view preference only — not ours to persist
     if (currentSlate && token) {
       fetch(`${API_URL}/slates/${currentSlate.slate_number}/metadata`, {
         method: 'PATCH',
@@ -1591,10 +1611,18 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
   // Expose save function to parent via ref
   useImperativeHandle(ref, () => ({
     saveBeforeNavigate: async () => {
+      if (fileDoc) {
+        await saveFile({ leaving: true });
+        return;
+      }
       if (hasUnsavedChanges && token && currentSlate) {
         await saveBeforeLeaving();
       }
     },
+    // Another app changed the open file (App.jsx FILE_CHANGED)
+    fileChanged: (change) => fileChanged(change),
+    // The tab lets its file go (App.jsx leaveFile): nothing more is written to it
+    letFileGo: () => { fileBaseRef.current = null; },
     hasUnsavedChanges: () => hasUnsavedChanges,
     needsRepublish: () => wasPublishedBeforeEdit,
     getContent: () => content,
@@ -1611,7 +1639,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
       setCollabPanel(null);
     },
     // Command palette methods
-    saveSlate: () => saveSlate({ explicit: true }),
+    saveSlate: () => (fileDoc ? saveFile({ explicit: true }) : saveSlate({ explicit: true })),
     toggleEditorMode: () => toggleEditorMode(),
     openPublishMenu: () => setSharePanel(true),
     openCollab: () => openCollab(),
@@ -2280,6 +2308,206 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
 
     return data; // Return the saved slate data
   };
+
+  // The file this tab has open (macFile.js), read when the writer opens on
+  // it and each time it comes back to it. A version kept on this Mac from a
+  // tab that closed with cards open comes back with them (merged again with
+  // the file when the file moved on since). Letting the file go empties
+  // the writer.
+  const fileHandle = fileDoc?.handle ?? null;
+  const shownFileRef = useRef(null);
+  useEffect(() => {
+    const was = shownFileRef.current;
+    shownFileRef.current = fileHandle;
+    if (!fileHandle) {
+      if (!was) return undefined;
+      fileBaseRef.current = null;
+      fileGoneRef.current = false;
+      fileHeldRef.current = false;
+      setFileName('');
+      setFileFrom(null);
+      setContent('');
+      contentRef.current = '';
+      setTitle('');
+      lastSavedContentRef.current = '';
+      setHasUnsavedChanges(false);
+      setEditorModeState(draftMode());
+      setStatus('ready');
+      return undefined;
+    }
+    let cancelled = false;
+    fileRead(fileHandle).then((r) => {
+      if (cancelled || !r) return;
+      setFileName(r.name || '');
+      if (r.from) setFileFrom(r.from);
+      setTitle('');
+      setEditorModeState(richFile(r.name) ? 'wysiwyg' : 'plain');
+      fileHeldRef.current = Boolean(r.held);
+      if (r.gone) {
+        // Gone while the writer was elsewhere: what was kept here stays on screen
+        fileGoneRef.current = true;
+        if (r.held?.text) { setContent(r.held.text); contentRef.current = r.held.text; setHasUnsavedChanges(true); }
+        setStatus(strings.writer.file.gone);
+        return;
+      }
+      const disk = r.text ?? '';
+      fileGoneRef.current = false;
+      fileBaseRef.current = { version: r.version, text: disk };
+      let text = disk;
+      if (r.held?.text != null) {
+        text = r.held.base === r.version ? r.held.text : mergeTexts(r.held.baseText ?? disk, r.held.text, disk).text;
+      }
+      setContent(text);
+      contentRef.current = text;
+      lastSavedContentRef.current = JSON.stringify({ content: disk });
+      setHasUnsavedChanges(text !== disk);
+      setContentFadeKey((k) => k + 1);
+      const open = findConflicts(text).length;
+      setStatus(open ? strings.writer.connectivity.conflicts(open) : 'ready');
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [fileHandle]);
+
+  // New text from elsewhere, the caret kept where it was (as near as the
+  // new text allows)
+  const replaceKeepingCaret = (next) => {
+    if (editorMode === 'wysiwyg') {
+      const sel = richEditorRef.current?.getSelection?.();
+      if (sel) richEditorRef.current?.setNextSelection?.(sel);
+    } else if (textareaRef.current) {
+      const ta = textareaRef.current;
+      const a = ta.selectionStart;
+      const b = ta.selectionEnd;
+      requestAnimationFrame(() => { const n = ta.value.length; ta.setSelectionRange(Math.min(a, n), Math.min(b, n)); });
+    }
+    setContent(next);
+    contentRef.current = next;
+  };
+  const saidMerged = () => {
+    setStatus(strings.writer.connectivity.merged);
+    setTimeout(() => setStatus((s) => (s === strings.writer.connectivity.merged ? 'ready' : s)), 4000);
+  };
+
+  // Saves into the file run one at a time (changes from elsewhere wait in
+  // the same line), each with the text as it was when it was asked for.
+  // The file is written only while it is still the version these edits
+  // started from. When another app wrote it since, the two are merged
+  // (mergeText.js) and the merge is written; where both changed the same
+  // words the cards show and nothing is written until they are chosen.
+  // Leaving with cards open, or with the file gone, the text is kept on
+  // this Mac and comes back when the file opens again.
+  const fileChainRef = useRef(Promise.resolve());
+  const inFileLine = (run) => {
+    const p = fileChainRef.current.then(run, run);
+    fileChainRef.current = p.catch(() => {});
+    return p;
+  };
+  const saveFile = (opts = {}) => {
+    const text = contentRef.current;
+    return inFileLine(() => saveFileNow(text, fileBaseRef.current, opts));
+  };
+  const keepFileHere = async (handle, text, base) => {
+    try { await fileHold(handle, text, base?.version ?? '', base?.text ?? ''); } catch { /* the tab's file is let go */ }
+  };
+  // `base`: the file these edits started from, { version, text }
+  const saveFileNow = async (text, base, { explicit = false, leaving = false, tries = 0 } = {}) => {
+    const handle = fileDoc?.handle;
+    if (!handle) return null;
+    if (fileGoneRef.current) {
+      if (leaving && text.trim()) await keepFileHere(handle, text, base);
+      return null;
+    }
+    if (!base) return null;
+    const open = findConflicts(text).length;
+    if (open) {
+      if (leaving) await keepFileHere(handle, text, base);
+      else if (explicit) setStatus(strings.writer.connectivity.conflicts(open));
+      return null;
+    }
+    // Still the writer's file: once it is let go, nothing on screen is its
+    const stillHere = () => fileBaseRef.current != null && shownFileRef.current === handle;
+    if (text === base.text && !fileHeldRef.current) {
+      if (stillHere() && contentRef.current === text) setHasUnsavedChanges(false);
+      if (explicit) announceStatus('saved', 2000);
+      return { saved: true };
+    }
+    let r = null;
+    try { r = await fileSave(handle, text, base.version); } catch { r = null; }
+    if (r?.saved) {
+      if (!stillHere()) return r;
+      fileHeldRef.current = false;
+      fileBaseRef.current = { version: r.version, text };
+      lastSavedContentRef.current = JSON.stringify({ content: text });
+      if (contentRef.current === text) setHasUnsavedChanges(false);
+      setStatus((st) => (/\bto resolve$/.test(st) ? 'ready' : st));
+      if (explicit) { announceStatus('saved', 2000); cue('save'); }
+      return r;
+    }
+    if (r?.conflict) {
+      // Another app wrote the file since: its version and the words here, merged
+      const here = stillHere();
+      const theirs = r.text ?? '';
+      const merged = mergeTexts(base.text, here && !leaving ? contentRef.current : text, theirs);
+      const next = { version: r.version, text: theirs };
+      if (here) {
+        fileBaseRef.current = next;
+        lastSavedContentRef.current = JSON.stringify({ content: theirs });
+        replaceKeepingCaret(merged.text);
+        setHasUnsavedChanges(merged.text !== theirs);
+      }
+      if (merged.conflicts || tries > 2) {
+        if (leaving) await keepFileHere(handle, merged.text, next);
+        if (here) setStatus(strings.writer.connectivity.conflicts(Math.max(1, merged.conflicts)));
+        return null;
+      }
+      if (here) saidMerged();
+      return saveFileNow(merged.text, next, { explicit, leaving, tries: tries + 1 });
+    }
+    if (r?.gone) {
+      if (stillHere()) { fileGoneRef.current = true; setStatus(strings.writer.file.gone); }
+      if (leaving && text.trim()) await keepFileHere(handle, text, base);
+      return null;
+    }
+    // The file would not take it (its permissions, a full disk): the words
+    // stay here, and on this Mac if the writer is leaving
+    if (leaving) await keepFileHere(handle, text, base);
+    if (stillHere()) { endAnnouncement(); setStatus(strings.errors.saveFailed); }
+    return null;
+  };
+
+  // Another app changed the file (FILE_CHANGED): with nothing unsaved here
+  // the writer shows the new text; with words here the two are merged as a
+  // save merges them. Moved, the tab takes the new name; gone, nothing more
+  // is written to it, and back, it picks up again.
+  const fileChanged = (change) => inFileLine(() => {
+    if (!fileDoc || !change) return;
+    if (change.name) setFileName(change.name);
+    if (change.gone === true) {
+      fileGoneRef.current = true;
+      setStatus(strings.writer.file.gone);
+      return;
+    }
+    if (change.gone === false) {
+      fileGoneRef.current = false;
+      setStatus((s) => (s === strings.writer.file.gone ? 'ready' : s));
+    }
+    const base = fileBaseRef.current;
+    if (change.text == null || !base || change.version === base.version) return;
+    const theirs = change.text;
+    const mine = contentRef.current;
+    fileBaseRef.current = { version: change.version, text: theirs };
+    lastSavedContentRef.current = JSON.stringify({ content: theirs });
+    if (mine === base.text) {
+      replaceKeepingCaret(theirs);
+      setHasUnsavedChanges(false);
+      return;
+    }
+    const merged = mergeTexts(base.text, mine, theirs);
+    replaceKeepingCaret(merged.text);
+    setHasUnsavedChanges(merged.text !== theirs);
+    if (merged.conflicts) setStatus(strings.writer.connectivity.conflicts(merged.conflicts));
+    else saidMerged();
+  });
 
   // The link as the panel sees it
   const shareState = () => ({
@@ -3250,9 +3478,9 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
     ].filter(Boolean),
     actions: [
       // A collab slate's history is a tab of the collab panel: one button opens both
-      token && { id: 'collab', icon: PeopleIcon, label: collabDocKey && canHistory ? strings.collab.menuButtonHistory : strings.collab.menuButton, wide: !!(collabDocKey && canHistory), kind: 'action', onClick: () => { setSharePanel(false); openCollab('people'); }, active: !!collabDocKey, pulse: highlightNew },
+      token && !inFile && { id: 'collab', icon: PeopleIcon, label: collabDocKey && canHistory ? strings.collab.menuButtonHistory : strings.collab.menuButton, wide: !!(collabDocKey && canHistory), kind: 'action', onClick: () => { setSharePanel(false); openCollab('people'); }, active: !!collabDocKey, pulse: highlightNew },
       canHistory && !(token && collabDocKey) && { id: 'history', icon: ClockIcon, label: strings.collab.history.button, kind: 'action', onClick: () => setCollabPanel('history') },
-      token && !isShared && { id: 'share', icon: LinkIcon, label: 'share', kind: 'action', onClick: () => { setCollabPanel(null); setSharePanel(true); }, active: !!shareUrl, activeColor: 'rgb(96 165 250)' },
+      token && !isShared && !inFile && { id: 'share', icon: LinkIcon, label: 'share', kind: 'action', onClick: () => { setCollabPanel(null); setSharePanel(true); }, active: !!shareUrl, activeColor: 'rgb(96 165 250)' },
     ].filter(Boolean),
   };
 
@@ -3277,7 +3505,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
         // Public or private lives in the share panel; share wears its colour while a link is out
         ...stripControls.actions.map((c) => ({ id: `act:${c.id}`, label: c.label, ...(c.wide ? { wide: true } : {}), ...(c.active && c.activeColor ? { on: true } : {}) })),
         // Keep the native action grid stable before a slate has history.
-        ...(!canHistory && token ? [{
+        ...(!canHistory && token && !inFile ? [{
           id: 'act:history', label: strings.collab.history.button, disabled: true,
           hint: !currentSlate ? 'Save this slate to use history.'
             : isShared ? 'History is only available for your own slates.'
@@ -3304,7 +3532,8 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
     } else if (kind === 'act') {
       stripControls.actions.find((x) => x.id === a)?.onClick?.();
     } else if (kind === 'save') {
-      if (isShared) setShowExportMenu(true);
+      if (fileDoc) saveFile({ explicit: true });
+      else if (isShared) setShowExportMenu(true);
       else if (!token) onLogin();
       else if (!content.trim() && !currentSlate) announceStatus('write something first', 2500);
       else if (!hasUnsavedChanges && currentSlate) announceStatus('saved', 2000);
@@ -3337,7 +3566,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
   }, []);
   // A new slate with words in it and no save yet: the app's dock offers its
   // first save beside `done` (after that, saves are automatic)
-  const unsavedDraft = !currentSlate && !isShared && Boolean(token) && Boolean(content.trim());
+  const unsavedDraft = !currentSlate && !isShared && !inFile && Boolean(token) && Boolean(content.trim());
   useEffect(() => { onUnsavedDraft?.(unsavedDraft); }, [unsavedDraft]);
   useEffect(() => () => onUnsavedDraft?.(false), []);
   // Every render that changes what the pill says or offers reaches the phone
@@ -3667,6 +3896,14 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
               </>
             )}
 
+            {/* A file's tab: where the file came from, as a shared slate
+                says whose it is */}
+            {inFile && (
+              <HoverNote plain note={strings.writer.file.hint} className="text-sm text-[var(--theme-text-dim)]">
+                {fileFrom ? strings.writer.file.from(fileFrom) : strings.writer.file.here}
+              </HoverNote>
+            )}
+
             <button
               onClick={openAbout}
               className="hover:text-white transition-colors duration-200"
@@ -3762,6 +3999,10 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
                 onMouseEnter={handleSaveMenuEnter}
                 onMouseLeave={handleSaveMenuLeave}
                 onClick={() => {
+                  if (fileDoc) {
+                    saveFile({ explicit: true });
+                    return;
+                  }
                   if (isShared) {
                     // Shared slates sync live — the button is a direct export
                     setShowExportMenu(true);
@@ -3778,7 +4019,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
                 className="kbd-host hover:text-white transition-all duration-300 active:scale-95 flex items-center"
               >
                 <span>{isShared ? 'export' : strings.writer.buttons.save}</span>
-                {token && !isShared && <span className="kbd-hint text-xs leading-none" aria-hidden="true">⌘S</span>}
+                {(token || inFile) && !isShared && <span className="kbd-hint text-xs leading-none" aria-hidden="true">⌘S</span>}
               </button>
               {showSaveMenu && (
                 <div
