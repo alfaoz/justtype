@@ -17,7 +17,7 @@ import { Status } from './components/Status';
 import { WhatsNew } from './components/WhatsNew';
 import { CollabJoin } from './components/CollabJoin';
 import { RecoveryKeyModal } from './components/RecoveryKeyModal';
-import { PinSetupModal } from './components/PinSetupModal';
+import { PinPage } from './components/PinPage';
 import { API_URL } from './config';
 import { generateRecoveryPhrase, generateSalt, deriveKey, wrapKey, unwrapKey } from './crypto';
 import { saveSlateKey, getSlateKey, deleteSlateKey } from './keyStore';
@@ -2067,11 +2067,11 @@ export default function App() {
         </div>
       )}
 
-      {/* PIN Setup/Unlock Modal for Google users */}
+      {/* PIN setup for Google users (a page of its own: PinPage) */}
       {showPinSetup && pendingMigrationKey && (
-        <PinSetupModal
+        <PinPage
           isSetup={true}
-          onSubmit={async (pin) => {
+          onSubmit={async (pin, { settle } = {}) => {
             const encryptionSalt = generateSalt();
             const pinDerivedKey = await deriveKey(pin, encryptionSalt, { pin: true });
             const wrappedKey = await wrapKey(pendingMigrationKey, pinDerivedKey);
@@ -2087,6 +2087,7 @@ export default function App() {
             });
             if (!response.ok) throw new Error('failed to save pin');
             ensureLockRecovery({ login: { kind: 'pin', secret: pin }, phrase: recoveryPhrase }).catch(() => {});
+            await settle?.();
             setShowPinSetup(false);
             setPendingMigrationKey(null);
             setPendingRecoveryPhrase(recoveryPhrase);
@@ -2094,11 +2095,11 @@ export default function App() {
         />
       )}
 
-      {/* PIN Unlock Modal for returning Google users */}
+      {/* PIN unlock for returning Google users */}
       {showPinSetup && !pendingMigrationKey && userId && (
-        <PinSetupModal
+        <PinPage
           isSetup={false}
-          onSubmit={async (pin) => {
+          onSubmit={async (pin, { settle } = {}) => {
             const keyResponse = await fetch(`${API_URL}/account/wrapped-key`, { credentials: 'include' });
             if (!keyResponse.ok) throw new Error('failed to get key data');
             const keyData = await keyResponse.json();
@@ -2107,9 +2108,10 @@ export default function App() {
             await saveSlateKey(userId, slateKey);
             // A lock-recovery keypair the pin opens, made once
             ensureLockRecovery({ login: { kind: 'pin', secret: pin } }).catch(() => {});
+            await settle?.();
             setShowPinSetup(false);
           }}
-          onRecover={async (recoveryPhrase, newPin) => {
+          onRecover={async (recoveryPhrase, newPin, { settle } = {}) => {
             // Fetch recovery-wrapped key from server
             const keyResponse = await fetch(`${API_URL}/account/wrapped-key`, { credentials: 'include' });
             if (!keyResponse.ok) throw new Error('failed to get key data');
@@ -2160,6 +2162,7 @@ export default function App() {
 
             // Save slate key locally
             await saveSlateKey(userId, slateKey);
+            await settle?.();
             setShowPinSetup(false);
 
             // Show new recovery key

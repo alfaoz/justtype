@@ -34,7 +34,6 @@ import { Ico, PinIcon, UnpinIcon, TagIcon, CloudDownIcon, CloudOffIcon, GlobeIco
 import { indexDevice, indexDeeper, findIn, isIndexed } from '../contentSearch';
 import { isOpen, openDocKey, forgetDocKey, onLockChange, fetchLockRecovery, currentRecoveryKey, ensureLockRecovery, loginKind, loginKindsOf, waysOf, recoveryWaysFor, verifyLogin, verifyRecoveryWay, unlockSlate, recoverSlate, saveLockChange } from '../slateLock';
 import { LockPanel } from './LockPanel';
-import { LockRecoverModal } from './LockRecoverModal';
 
 const TAG_REGEX = /^[a-z0-9]+$/;
 const MAX_TAG_LENGTH = 24;
@@ -2383,29 +2382,28 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
       )}
       </div>
       {toastNode}
-      {lockAsk && lockAsk.mode === 'recover' && (
-        <LockRecoverModal
-          ways={lockAsk.ways}
-          loginKind={loginKind()}
-          onVerify={(via) => verifyRecoveryWay(lockAsk.slate, via, lockAsk.info)}
-          onRecover={handleLockAskRecover}
-          onClose={() => setLockAsk(null)}
-        />
-      )}
-      {lockAsk && lockAsk.mode !== 'recover' && (
-        <div className="fixed inset-0 bg-black/30 backdrop-blur-md animate-modal-overlay z-[60] flex items-center justify-center p-4" onClick={() => setLockAsk(null)}>
-          <div className="bg-[var(--theme-bg-secondary)] border border-[var(--theme-border)] rounded animate-modal-content py-8 max-w-sm w-full" onClick={(e) => e.stopPropagation()}>
-            <LockPanel
-              mode={lockAsk.mode}
-              needsLogin={!!lockAsk.needsLogin}
-              loginKind={loginKind()}
-              ways={lockAsk.recoveryKey ? waysOf(lockAsk.recoveryKey) : null}
-              onVerify={lockAsk.mode === 'gate' ? undefined : verifyLogin}
-              onSubmit={handleLockAskSubmit}
-              onForgot={lockAsk.mode === 'gate' && lockAsk.slate.lock_recovery_wrapped_key ? handleLockAskForgot : undefined}
-              onCancel={() => setLockAsk(null)}
-            />
-          </div>
+      {/* A lock change asked for from a slate's menu: the column takes the
+          page, as it does on a locked slate, and "never mind" gives the
+          list back. A forgotten secret is asked for in the same place. */}
+      {lockAsk && (
+        <div className="secret-page fixed inset-0 p-4 z-[60] bg-[var(--theme-bg)] overflow-y-auto animate-modal-overlay">
+          <LockPanel
+            key={lockAsk.slate.slate_number}
+            mode={lockAsk.mode === 'recover' ? 'gate' : lockAsk.mode}
+            needsLogin={!!lockAsk.needsLogin}
+            loginKind={loginKind()}
+            ways={lockAsk.recoveryKey ? waysOf(lockAsk.recoveryKey) : null}
+            onVerify={lockAsk.mode === 'setup' ? verifyLogin : undefined}
+            onSubmit={handleLockAskSubmit}
+            onForgot={lockAsk.mode === 'gate' && lockAsk.slate.lock_recovery_wrapped_key ? handleLockAskForgot : undefined}
+            recover={lockAsk.mode === 'recover' ? {
+              ways: lockAsk.ways,
+              onVerify: (via) => verifyRecoveryWay(lockAsk.slate, via, lockAsk.info),
+              onRecover: handleLockAskRecover,
+              onClose: () => setLockAsk({ ...lockAsk, mode: 'gate' }),
+            } : null}
+            onCancel={() => setLockAsk(null)}
+          />
         </div>
       )}
     </div>

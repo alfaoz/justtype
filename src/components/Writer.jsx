@@ -36,7 +36,6 @@ import { fileRead, fileSave, fileHold, richFile } from '../macFile';
 import { biometry, hasSecret, readSecret, forgetSecret, rememberSecret, deviceUnlockAsked, turnOnDeviceUnlock, turnOffDeviceUnlock } from '../deviceUnlock';
 import { SunIcon, SizeIcon, EyeIcon, HashIcon, PenIcon, PeopleIcon, ClockIcon, LinkIcon } from './icons';
 import { LockPanel } from './LockPanel';
-import { LockRecoverModal } from './LockRecoverModal';
 import { DeviceUnlockAsk } from './DeviceUnlockAsk';
 import { SharePanel } from './SharePanel';
 import { makeShareKey, fragmentOf, encryptShare, wrapForPassphrase, expiryAt, expiryChoice } from '../share';
@@ -320,6 +319,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
     lockedSlateRef.current = null;
     lockGateRef.current = null;
     setLockGate(null);
+    setLockRecover(null);
     setLockPrompt(null);
     setLockDocKey(null);
     setIsLocked(false);
@@ -3287,10 +3287,12 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
     if (n) askDeviceUnlock(n, secret);
   };
   // The gate on a locked slate: open it with its secret, then load it again
-  const handleLockGateSubmit = async ({ secret, typed = true }) => {
+  const handleLockGateSubmit = async ({ secret, typed = true, settle }) => {
     const gate = lockGateRef.current;
     if (!gate) return;
     await unlockSlate(gate.id, secret, gate.slate);
+    // The secret fits: the gate's stars drift apart before the slate arrives
+    await settle?.();
     lockGateRef.current = null;
     setLockGate(null);
     await loadSlate(gate.id);
@@ -3338,8 +3340,9 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
       throw err;
     }
   };
-  // Forgot it: a small modal takes the password (or the pin, or the phrase);
-  // what it opens is the doc key, and the lock comes off the slate
+  // Forgot it: the gate's column asks for the password (or the pin, or the
+  // phrase) in place; what it opens is the doc key, and the lock comes off
+  // the slate
   const [lockRecover, setLockRecover] = useState(null); // { ways, info }
   const handleLockForgot = async () => {
     const gate = lockGateRef.current;
@@ -3349,7 +3352,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
       setLockRecover({ ways: recoveryWaysFor(gate.slate, info), info });
     } catch { announceStatus(strings.writer.lock.failed, 2500); }
   };
-  const handleLockGateRecover = async ({ via }) => {
+  const handleLockGateRecover = async ({ via, settle }) => {
     const gate = lockGateRef.current;
     if (!gate) return;
     const info = lockRecover?.info || await fetchLockRecovery(userId);
@@ -3357,6 +3360,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
     const slateKey = await getSlateKey(userId);
     const text = gate.slate.encryptedContent ? await decryptContent(gate.slate.encryptedContent, docKey) : '';
     await saveLockChange({ userId, slateNumber: gate.id, content: text, masterKey: slateKey, lockOn: false, baseUpdatedAt: gate.slate.updated_at ?? null });
+    await settle?.();
     setLockRecover(null);
     lockGateRef.current = null;
     setLockGate(null);
@@ -3618,6 +3622,12 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
             onVerify={lockGate ? undefined : verifyLogin}
             onSubmit={lockGate ? handleLockGateSubmit : handleLockPromptSubmit}
             onForgot={lockGate && lockGate.slate?.lock_recovery_wrapped_key ? handleLockForgot : undefined}
+            recover={lockGate && lockRecover ? {
+              ways: lockRecover.ways,
+              onVerify: (via) => verifyRecoveryWay(lockGate.slate, via, lockRecover.info),
+              onRecover: handleLockGateRecover,
+              onClose: () => setLockRecover(null),
+            } : null}
             device={lockGate ? gateDevice : null}
             onDevice={handleLockGateDevice}
             onCancel={lockGate ? undefined : () => setLockPrompt(null)}
@@ -3688,16 +3698,6 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
           )}
         </div>,
         document.body
-      )}
-
-      {lockRecover && lockGate && (
-        <LockRecoverModal
-          ways={lockRecover.ways}
-          loginKind={loginKind()}
-          onVerify={(via) => verifyRecoveryWay(lockGate.slate, via, lockRecover.info)}
-          onRecover={handleLockGateRecover}
-          onClose={() => setLockRecover(null)}
-        />
       )}
 
       {deviceAsk && <DeviceUnlockAsk word={deviceAsk.word} onAnswer={answerDeviceAsk} />}

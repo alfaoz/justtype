@@ -1,7 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { strings } from '../strings';
 import { ChoiceRow } from './ChoiceRow';
-import { SecretField } from './SecretField';
+import { SecretColumn } from './SecretColumn';
 import { useEscape } from '../useEscape';
 import { useSheetDrag, SheetBackdrop } from '../sheetDrag';
 import { EXPIRY_CHOICES } from '../share';
@@ -10,7 +10,8 @@ import { canShareLink, shareLink } from '../shellMenu';
 /**
  * Everything about a slate's link, as rows in the settings grammar:
  *   link: off public private
- *   open with: link passphrase        (private links)
+ *   open with: link passphrase        (private links; the passphrase is
+ *                                      one line of SecretColumn under it)
  *   expires: never a day a week a month
  * then the whole address with copy, and the way to forget it was ever public.
  * A side panel like the collab panel, so the slate stays in view.
@@ -22,7 +23,6 @@ import { canShareLink, shareLink } from '../shellMenu';
 export function SharePanel({ share, onChange, onForget, onClose }) {
   const s = strings.writer.share;
   const [closing, setClosing] = useState(false);
-  const [phrase, setPhrase] = useState('');
   const [copied, setCopied] = useState(false);
   const [confirmForget, setConfirmForget] = useState(false);
   const requestClose = () => { if (closing) return; setClosing(true); setTimeout(onClose, 200); };
@@ -33,11 +33,6 @@ export function SharePanel({ share, onChange, onForget, onClose }) {
   const copy = async () => {
     if (!share.url) return;
     try { await navigator.clipboard.writeText(share.url); setCopied(true); setTimeout(() => setCopied(false), 1600); } catch { /* nothing to say */ }
-  };
-  const submitPhrase = () => {
-    if (phrase.trim().length < 4) return;
-    onChange({ openWith: 'passphrase', passphrase: phrase.trim() });
-    setPhrase('');
   };
 
   return (
@@ -71,13 +66,17 @@ export function SharePanel({ share, onChange, onForget, onClose }) {
                   onChange={(openWith) => (openWith === 'link' ? share.openWith !== 'link' && onChange({ openWith: 'link' }) : share.openWith !== 'passphrase' && onChange({ openWith: 'passphrase', pending: true }))}
                 />
                 {(share.openWith === 'passphrase') && (
-                  <div className="flex flex-col items-start gap-2 -mt-2">
-                    <SecretField value={phrase} onChange={setPhrase} grow onSubmit={submitPhrase} autoFocus={!share.hasPassphrase} />
-                    <div className="flex items-center gap-4 text-[var(--theme-text-dim)]">
-                      <span>{share.hasPassphrase ? s.passphraseSet : s.passphraseHint}</span>
-                      <button onClick={submitPhrase} disabled={phrase.trim().length < 4} className="text-[var(--theme-text)] hover:opacity-70 transition-opacity disabled:opacity-40">{share.hasPassphrase ? s.passphraseChange : s.passphraseSetGo}</button>
-                    </div>
-                  </div>
+                  <SecretColumn
+                    place="row"
+                    className="-mt-2"
+                    lines={[{ id: 'phrase', kind: 'secret', label: s.passphraseHint }]}
+                    message={share.hasPassphrase ? s.passphraseSet : ''}
+                    go={share.hasPassphrase ? s.passphraseChange : s.passphraseSetGo}
+                    autoFocus={!share.hasPassphrase}
+                    clearOnDone
+                    validate={(v) => (v.phrase.trim().length < 4 ? { message: strings.writer.lock.tooShort, at: 'phrase' } : null)}
+                    onSubmit={(v) => onChange({ openWith: 'passphrase', passphrase: v.phrase.trim() })}
+                  />
                 )}
               </>
             )}
