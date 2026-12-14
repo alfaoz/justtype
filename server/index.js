@@ -3843,7 +3843,8 @@ app.delete('/api/admin/users/:id', authenticateAdmin, async (req, res) => {
     // Every file of theirs leaves through the delete queue, which removes a
     // file only once no row points at it (so the rows can go below first)
     const userFiles = new Set();
-    for (const slate of db.prepare('SELECT b2_file_id, b2_public_file_id, history_b2_file_id FROM slates WHERE user_id = ?').all(userId)) {
+    const slates = db.prepare('SELECT b2_file_id, b2_public_file_id, history_b2_file_id FROM slates WHERE user_id = ?').all(userId);
+    for (const slate of slates) {
       for (const fileId of [slate.b2_file_id, slate.b2_public_file_id, slate.history_b2_file_id]) if (fileId) userFiles.add(fileId);
     }
 
