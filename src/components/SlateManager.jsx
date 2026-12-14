@@ -4,8 +4,9 @@ import { strings } from '../strings';
 import { decryptContent, decryptTags, decryptTitle, encryptTags, encryptTitle, unwrapKey } from '../crypto';
 import { useConnectivity, isOnline, reportNetworkFailure } from '../connectivity';
 import { cacheList, getCachedList, getCachedSlates, getCachedSlate, getPending, cacheSlate, setKeepOffline, offloadSlate, isLocalSlateNumber, pruneCache, copyPlan, dropStaleCopies } from '../offlineStore';
-import { onSync } from '../offlineSync';
+import { onSync, withSlateSend } from '../offlineSync';
 import { HoverNote } from './HoverNote';
+import { capTitle } from '../titles';
 import { markdownOf, zipOf, fileNameFor, downloadText, downloadBlob } from '../exporter';
 import { openDocKey as openLockKey } from '../slateLock';
 import { createPortal } from 'react-dom';
@@ -22,6 +23,9 @@ import { ChoiceRow } from './ChoiceRow';
 import { ScrollRow } from './ScrollRow';
 import { burnAway } from '../burn';
 import { fileAway } from '../archiveMotion';
+import { nativeMenu, canNativeMenu, canMenuPopup, nativeTags } from '../shellMenu';
+import { tap } from '../cues';
+import { inShell, inMac } from '../shell';
 
 // Where the list was left when the writer took over: its filters, search
 // and scroll position, so coming back lands on the same view
@@ -30,7 +34,6 @@ import { Ico, PinIcon, UnpinIcon, TagIcon, CloudDownIcon, CloudOffIcon, GlobeIco
 import { indexDevice, indexDeeper, findIn, isIndexed } from '../contentSearch';
 import { isOpen, openDocKey, forgetDocKey, onLockChange, fetchLockRecovery, currentRecoveryKey, ensureLockRecovery, loginKind, loginKindsOf, waysOf, recoveryWaysFor, verifyLogin, verifyRecoveryWay, unlockSlate, recoverSlate, saveLockChange } from '../slateLock';
 import { LockPanel } from './LockPanel';
-import { LockRecoverModal } from './LockRecoverModal';
 
 const TAG_REGEX = /^[a-z0-9]+$/;
 const MAX_TAG_LENGTH = 24;
@@ -40,6 +43,28 @@ const ALL_TAGS = '__all__';
 
 const formatDateShort = (dateString) =>
   new Date(dateString).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+
+// Sorted by date, the list files its slates the way Notes does: today,
+// yesterday, the last week, the last month, then by month and by year. The
+// class is printed once, in a column on the left on a wide screen and over
+// its slates on a phone; each row keeps its own date. Pinned slates lead
+// under pinned, in the class's place. A slate not saved to the account
+// yet has no date and counts as today.
+const dayOf = (slate, now) => {
+  if (slate.pinned_at) return { key: 'pinned', label: strings.slates.days.pinned };
+  const d = slate.updated_at ? new Date(slate.updated_at) : now;
+  const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((day(now) - day(d)) / 86400000);
+  const { today, yesterday, week, month } = strings.slates.days;
+  if (days <= 0) return { key: 'today', label: today };
+  if (days === 1) return { key: 'yesterday', label: yesterday };
+  if (days < 7) return { key: 'week', label: week };
+  if (days < 30) return { key: 'month', label: month };
+  if (d.getFullYear() === now.getFullYear()) {
+    return { key: `m${d.getMonth()}`, label: d.toLocaleDateString('en-US', { month: 'long' }).toLowerCase() };
+  }
+  return { key: `y${d.getFullYear()}`, label: String(d.getFullYear()) };
+};
 
 // The status vocabulary: one quiet lowercase word per state, coloured the way
 // the rest of the app already speaks (blue = public, orange = was public,
@@ -57,7 +82,15 @@ const statusFor = (slate) =>
       ? { label: strings.slates.status.public, cls: 'text-[var(--theme-blue)]' }
       : slate.published_at
         ? { label: strings.slates.status.wasPublic, cls: 'text-[var(--theme-orange)]' }
-        : { label: strings.slates.status.private, cls: 'text-[var(--theme-text-dim)]' };
+        : { label: strings.slates.status.private, cls: 'text-[var(--theme-text-dim)]', usual: true };
+
+const VISIBILITY_OPTIONS = () => [
+  { id: 'all', label: strings.slates.filterVisibilityAll },
+  { id: 'public', label: strings.slates.filterVisibilityPublic },
+  { id: 'private', label: strings.slates.filterVisibilityPrivate },
+  { id: 'archived', label: strings.slates.filterVisibilityArchived },
+  { id: 'trash', label: strings.slates.filterVisibilityTrash, tone: 'danger' },
+];
 
 const SORT_OPTIONS = [
   { id: 'recent', label: strings.slates.sortOptions.recent },
@@ -88,7 +121,8 @@ function SlateBadges({ slate, offline = false, onCopy, onKeep, markLast = false 
   return (
     <>
       {!markLast && mark}
-      {slate.is_locked && slate.unlockedHere ? (
+      {/* Rows say only what is unusual: private goes unsaid */}
+      {status.usual ? null : slate.is_locked && slate.unlockedHere ? (
         // The open lock shuts on a click
         <button
           onClick={(e) => { e.stopPropagation(); e.preventDefault(); forgetDocKey(slate.slate_number); }}
@@ -153,11 +187,28 @@ const menuItemCls = (danger) =>
 // The icon before a menu word: a shade quieter than the word itself
 const menuIcon = 'w-3.5 h-3.5 shrink-0 opacity-60';
 
+// The same icons as SF Symbols, for the menu the phone draws
+const menuSymbols = new Map([
+  [PinIcon, 'pin'], [UnpinIcon, 'pin.slash'], [ArrowUpIcon, 'arrow.up'], [ArrowDownIcon, 'arrow.down'],
+  [TagIcon, 'tag'], [CloudOffIcon, 'icloud.slash'], [CloudDownIcon, 'icloud.and.arrow.down'],
+  [GlobeIcon, 'globe'], [EyeOffIcon, 'eye.slash'], [LockIcon, 'lock'], [UnlockIcon, 'lock.open'],
+  [ArchiveIcon, 'archivebox'], [UnarchiveIcon, 'arrow.uturn.backward'], [TrashIcon, 'trash'],
+  [LeaveIcon, 'rectangle.portrait.and.arrow.right'],
+]);
+
+// The phone's own menu over a list of menu items, from the element given
+async function openNativeItems(anchor, items, onClose) {
+  const id = await nativeMenu(anchor, items.map(({ id, label, danger, icon, symbol }) => ({ id, label, danger: Boolean(danger), symbol: symbol || menuSymbols.get(icon) || null })));
+  onClose?.();
+  const hit = id && items.find(i => i.id === id);
+  if (hit) hit.onClick({ stopPropagation() {}, preventDefault() {} });
+}
+
 /**
  * Three dots that open a small menu: the slate rows have one, and in edit
  * mode every tag does.
  */
-function DotMenu({ isOpen, onToggle, children, small = false }) {
+function DotMenu({ isOpen, onToggle, items, small = false }) {
   // Near the bottom of the window the menu opens upward instead of running
   // off the page. Measured before paint, so it never shows in the wrong place.
   const wrapRef = useRef(null);
@@ -169,10 +220,16 @@ function DotMenu({ isOpen, onToggle, children, small = false }) {
     const h = menuRef.current.offsetHeight + 8;
     setOpenUp(window.innerHeight - r.bottom < h && r.top > h);
   }, [isOpen]);
+  // In the apps the phone or the Mac draws the menu: the same words, off the dots
+  const openNative = (e) => {
+    e.stopPropagation();
+    e.preventDefault();
+    openNativeItems(wrapRef.current, items);
+  };
   return (
     <div ref={wrapRef} className="relative flex items-center flex-shrink-0">
       <button
-        onClick={onToggle}
+        onClick={canMenuPopup ? openNative : onToggle}
         className={`${small ? 'p-0.5' : 'p-1'} rounded hover:bg-[var(--theme-bg-tertiary)] text-[var(--theme-text-dim)] hover:text-[var(--theme-text)] transition-colors`}
         title={strings.slates.menu.more}
       >
@@ -181,7 +238,7 @@ function DotMenu({ isOpen, onToggle, children, small = false }) {
             and the line grows from the middle. Splitting is not: the line
             fades where it is and the dots fade back in at their own places
             (the line's geometry snaps only after its fade is done). */}
-        <svg className={small ? 'w-3 h-3' : 'w-4 h-4'} fill="currentColor" viewBox="0 0 16 16">
+        <svg className={small ? 'w-3 h-3' : 'dot-menu-icon w-4 h-4'} fill="currentColor" viewBox="0 0 16 16">
           {[2, 8, 14].map((cy) => (
             <circle
               key={cy}
@@ -205,17 +262,30 @@ function DotMenu({ isOpen, onToggle, children, small = false }) {
 
       {isOpen && (
         <div ref={menuRef} data-dropdown className={`absolute right-0 ${openUp ? 'bottom-full mb-1 origin-bottom-right animate-[menuInUp_0.15s_ease-out]' : 'top-full mt-1 origin-top-right animate-[menuInDown_0.15s_ease-out]'} bg-[var(--theme-bg-secondary)] border border-[var(--theme-border)] rounded shadow-2xl overflow-hidden min-w-[200px] flex flex-col z-10`}>
-          {children}
+          {items.map((it) => (
+            <button key={it.id} onClick={it.onClick} className={menuItemCls(Boolean(it.danger))}>
+              {it.icon && <Ico of={it.icon} className={menuIcon} />}
+              {it.label}
+            </button>
+          ))}
         </div>
       )}
     </div>
   );
 }
 
-// The red line through a title: drawn when the slate goes to the trash,
-// lying across it while it is there, rubbed out when it comes back. The
-// wrapper around the title carries the row's text size so `top` lands on
-// the middle of the first line.
+// Select mode's circle: the device mark's size and pen, so the two stack in
+// one column down the row's left edge
+function SelectMark({ selected }) {
+  return (
+    <span className={`flex-shrink-0 flex items-center text-xs ${selected ? 'text-[var(--theme-accent)]' : 'text-[var(--theme-text-dim)]'}`} aria-hidden="true">
+      <MarkGlyph kind={selected ? 'chosen' : 'open'} className="w-[1em] h-[1em]" />
+    </span>
+  );
+}
+
+// Every row and card renders this marker, even outside the trash. Keep it
+// mounted so the strike can animate when a slate is deleted or restored.
 function Strike({ on, top }) {
   return (
     <span
@@ -231,85 +301,94 @@ function Strike({ on, top }) {
  * The slate menu both layouts share. Own slates get pin/tags/publish/
  * delete; slates shared with me get the two-step leave.
  */
-function SlateMenu({ slate, isOpen, onToggle, onPin, onMoveUp, onMoveDown, onTags, onPublish, onLock, onArchive, onDelete, onRestore, onDeleteForever, onLeave, leaveArmed, onOffload, onCopyToDevice }) {
+// A slate in a tab of its own (the Mac app opens the app's own pages as tabs)
+const openInTab = (slate) => window.open(`/slate/${slate.slate_number}`, '_blank');
+
+function slateMenuItems(slate, { onPin, onMoveUp, onMoveDown, onTags, onPublish, onLock, onArchive, onDelete, onRestore, onDeleteForever, onLeave, leaveArmed, onOffload, onCopyToDevice }) {
   const isPinned = Boolean(slate.pinned_at);
-  return (
-    <DotMenu isOpen={isOpen} onToggle={onToggle}>
-          {slate.deleted_at ? (
-            <>
-              <button onClick={onRestore} className={menuItemCls(false)}>
-                <Ico of={UnarchiveIcon} className={menuIcon} />
-                {strings.slates.menu.restore}
-              </button>
-              <button onClick={onDeleteForever} className={menuItemCls(true)}>
-                <Ico of={TrashIcon} className={menuIcon} />
-                {strings.slates.menu.deleteForever}
-              </button>
-            </>
-          ) : slate.shared ? (
-            <button onClick={onLeave} className={menuItemCls(true)}>
-              <Ico of={LeaveIcon} className={menuIcon} />
-              {leaveArmed ? strings.collab.shared.leaveConfirm : strings.collab.shared.leave}
-            </button>
-          ) : (
-            <>
-              <button onClick={onPin} className={menuItemCls(false)}>
-                {isPinned ? <Ico of={UnpinIcon} className={menuIcon} /> : <Ico of={PinIcon} className={menuIcon} />}
-                {isPinned ? strings.slates.pin.unpin : strings.slates.pin.pin}
-              </button>
-              {/* A pinned slate can change places with its pinned neighbours */}
-              {onMoveUp && (
-                <button onClick={onMoveUp} className={menuItemCls(false)}>
-                  <Ico of={ArrowUpIcon} className={menuIcon} />
-                  {strings.slates.pin.moveUp}
-                </button>
-              )}
-              {onMoveDown && (
-                <button onClick={onMoveDown} className={menuItemCls(false)}>
-                  <Ico of={ArrowDownIcon} className={menuIcon} />
-                  {strings.slates.pin.moveDown}
-                </button>
-              )}
-              <button onClick={onTags} className={menuItemCls(false)}>
-                <Ico of={TagIcon} className={menuIcon} />
-                {strings.slates.menu.tags}
-              </button>
-              {/* This device's copy: let it go, or get it. Keeping it past
-                  the budget is the check mark's job. A copy with an edit
-                  still on its way stays put. */}
-              {!slate.local && !slate.pending && (
-                <button onClick={slate.available ? onOffload : onCopyToDevice} className={menuItemCls(false)}>
-                  {slate.available ? <Ico of={CloudOffIcon} className={menuIcon} /> : <Ico of={CloudDownIcon} className={menuIcon} />}
-                  {slate.available ? strings.slates.offline.offload : strings.slates.offline.copy}
-                </button>
-              )}
-              {!slate.is_locked && (
-                <button onClick={onPublish} className={menuItemCls(false)}>
-                  {slate.is_published ? <Ico of={EyeOffIcon} className={menuIcon} /> : <Ico of={GlobeIcon} className={menuIcon} />}
-                  {slate.is_published ? strings.slates.menu.makePrivate : strings.slates.menu.makePublic}
-                </button>
-              )}
-              {/* A private, non-collab slate can lock; a locked one unlocks */}
-              {onLock && !slate.is_published && !slate.is_collab && !slate.local && (
-                <button onClick={onLock} className={menuItemCls(false)}>
-                  {slate.is_locked ? <Ico of={UnlockIcon} className={menuIcon} /> : <Ico of={LockIcon} className={menuIcon} />}
-                  {slate.is_locked ? strings.slates.menu.unlock : strings.slates.menu.lock}
-                </button>
-              )}
-              {!slate.local && (
-                <button onClick={onArchive} className={menuItemCls(false)}>
-                  {slate.archived_at ? <Ico of={UnarchiveIcon} className={menuIcon} /> : <Ico of={ArchiveIcon} className={menuIcon} />}
-                  {slate.archived_at ? strings.slates.menu.unarchive : strings.slates.menu.archive}
-                </button>
-              )}
-              <button onClick={onDelete} className={menuItemCls(true)}>
-                <Ico of={TrashIcon} className={menuIcon} />
-                {strings.slates.menu.delete}
-              </button>
-            </>
-          )}
-    </DotMenu>
-  );
+  return slate.deleted_at ? [
+    { id: 'restore', label: strings.slates.menu.restore, icon: UnarchiveIcon, onClick: onRestore },
+    { id: 'forever', label: strings.slates.menu.deleteForever, icon: TrashIcon, danger: true, onClick: onDeleteForever },
+  ] : slate.shared ? [
+    { id: 'leave', label: leaveArmed ? strings.collab.shared.leaveConfirm : strings.collab.shared.leave, icon: LeaveIcon, danger: true, onClick: onLeave },
+  ] : [
+    // The Mac app has tabs: a slate can open in one of its own
+    inMac && { id: 'tab', label: strings.slates.menu.newTab, symbol: 'plus.square.on.square', onClick: () => openInTab(slate) },
+    { id: 'pin', label: isPinned ? strings.slates.pin.unpin : strings.slates.pin.pin, icon: isPinned ? UnpinIcon : PinIcon, onClick: onPin },
+    // A pinned slate can change places with its pinned neighbours
+    onMoveUp && { id: 'up', label: strings.slates.pin.moveUp, icon: ArrowUpIcon, onClick: onMoveUp },
+    onMoveDown && { id: 'down', label: strings.slates.pin.moveDown, icon: ArrowDownIcon, onClick: onMoveDown },
+    { id: 'tags', label: strings.slates.menu.tags, icon: TagIcon, onClick: onTags },
+    // This device's copy: let it go, or get it. Keeping it past the budget
+    // is the check mark's job. A copy with an edit still on its way stays put.
+    !slate.local && !slate.pending && (slate.available
+      ? { id: 'offload', label: strings.slates.offline.offload, icon: CloudOffIcon, onClick: onOffload }
+      : { id: 'copy', label: strings.slates.offline.copy, icon: CloudDownIcon, onClick: onCopyToDevice }),
+    !slate.is_locked && { id: 'publish', label: slate.is_published ? strings.slates.menu.makePrivate : strings.slates.menu.makePublic, icon: slate.is_published ? EyeOffIcon : GlobeIcon, onClick: onPublish },
+    // A private, non-collab slate can lock; a locked one unlocks
+    onLock && !slate.is_published && !slate.is_collab && !slate.local && { id: 'lock', label: slate.is_locked ? strings.slates.menu.unlock : strings.slates.menu.lock, icon: slate.is_locked ? UnlockIcon : LockIcon, onClick: onLock },
+    !slate.local && { id: 'archive', label: slate.archived_at ? strings.slates.menu.unarchive : strings.slates.menu.archive, icon: slate.archived_at ? UnarchiveIcon : ArchiveIcon, onClick: onArchive },
+    { id: 'delete', label: strings.slates.menu.delete, icon: TrashIcon, danger: true, onClick: onDelete },
+  ].filter(Boolean);
+}
+
+function SlateMenu({ slate, ...menuProps }) {
+  return <DotMenu isOpen={menuProps.isOpen} onToggle={menuProps.onToggle} items={slateMenuItems(slate, menuProps)} />;
+}
+
+// In the app the rows carry no dots: holding a row opens its menu, the way
+// the phone's own lists do. A finger that moves is scrolling, not holding;
+// the tap that ends a hold does not also open the slate.
+function useHoldMenu(slate, menuProps, off) {
+  const rowRef = useRef(null);
+  const press = useRef(null);
+  const held = useRef(false);
+  const stop = () => { if (press.current) { clearTimeout(press.current.timer); press.current = null; } };
+  useEffect(() => stop, []);
+  const latest = useRef(null);
+  latest.current = { slate, menuProps };
+  // On the Mac a right click opens it where the pointer is, like any list there
+  if (inMac && !off) {
+    return { rowRef, held, holdProps: {
+      onContextMenu: (e) => {
+        e.preventDefault();
+        openNativeItems({ x: e.clientX, y: e.clientY }, slateMenuItems(latest.current.slate, latest.current.menuProps));
+      },
+    } };
+  }
+  if (!canNativeMenu || off) return { rowRef, held, holdProps: {} };
+  const holdProps = {
+    onTouchStart: (e) => {
+      held.current = false;
+      stop();
+      const t = e.touches[0];
+      press.current = {
+        x: t.clientX, y: t.clientY,
+        timer: setTimeout(() => {
+          press.current = null;
+          held.current = true;
+          tap('medium');
+          // The held slate lifts and the rest of the list dims behind it
+          // while its menu is open (index.css, data-held / data-holding)
+          const row = rowRef.current;
+          row.dataset.held = '';
+          document.body.dataset.holding = '';
+          openNativeItems(row, slateMenuItems(latest.current.slate, latest.current.menuProps), () => {
+            delete row.dataset.held;
+            delete document.body.dataset.holding;
+          });
+        }, 450),
+      };
+    },
+    onTouchMove: (e) => {
+      const p = press.current;
+      const t = e.touches[0];
+      if (p && Math.hypot(t.clientX - p.x, t.clientY - p.y) > 10) stop();
+    },
+    onTouchEnd: stop,
+    onTouchCancel: stop,
+  };
+  return { rowRef, held, holdProps };
 }
 
 /**
@@ -343,6 +422,9 @@ const DeviceMark = ({ slate, offline, onCopy, onKeep }) => {
   }
   if (slate.available) {
     const green = slate.kept || slate.justSynced;
+    // In the app a copy on the phone is the usual state and goes unmarked;
+    // one you asked to keep, or a sync landing, still shows
+    if (inShell && !green) return null;
     const note = slate.justSynced ? o.synced : slate.kept ? o.kept : o.auto;
     return (
       <HoverNote plain note={note} className={`device-mark p-1 -m-1 ${slate.justSynced ? 'is-live' : ''} ${green ? 'text-[var(--theme-green)]' : 'text-[var(--theme-text-dim)]'}`}>
@@ -384,8 +466,10 @@ const PinGlyph = () => (
  * between rows. `card` keeps the bordered box for the grid. Both are thin
  * layouts over the same title/badges/menu pieces.
  */
-function SlateItem({ slate, layout, onOpen, onTagFilter, menuProps, offline = false, onCopy, onKeep, hit = null, editing = false, drag = null, selecting = false, selected = false }) {
+function SlateItem({ slate, layout, onOpen, onTagFilter, menuProps, offline = false, onCopy, onKeep, hit = null, editing = false, drag = null, selecting = false, selected = false, filed = false }) {
   const isPinned = Boolean(slate.pinned_at);
+  const { rowRef, held, holdProps } = useHoldMenu(slate, menuProps, selecting);
+  const dots = !canNativeMenu && <SlateMenu slate={slate} {...menuProps} />;
   // The slate the writer has open (the one the writer button goes back to)
   // rests in its hover state: no word, just the row already lit
   // Content search: the line the query was found on, the match lit up
@@ -396,44 +480,53 @@ function SlateItem({ slate, layout, onOpen, onTagFilter, menuProps, offline = fa
     </p>
   );
   const unavailable = offline && !slate.available && !slate.local && !slate.shared;
-  const open = unavailable ? undefined : onOpen;
+  const open = unavailable ? undefined : (e) => {
+    if (held.current) { held.current = false; return; }
+    if (inMac && e.metaKey && !slate.shared && !slate.deleted_at) { openInTab(slate); return; }
+    onOpen(e);
+  };
   const unavailableCls = unavailable ? ' slate-unavailable' : '';
   const title = slate.title || strings.slates.untitled;
   const struckCls = slate.deleted_at ? ' opacity-60' : '';
+  // The app keeps the words and leaves the characters out
   const stats = (
     <>
       <span>{strings.slates.stats.wordsShort(slate.word_count)}</span>
-      <span>{strings.slates.stats.charsShort(slate.char_count)}</span>
+      {!inShell && <span>{strings.slates.stats.charsShort(slate.char_count)}</span>}
     </>
   );
 
   if (layout === 'card') {
     return (
       <div
+        data-list-part ref={rowRef}
         onClick={open}
+        {...holdProps}
         data-slate={slate.slate_number}
         className={`slate-item is-card ${editing ? 'bg-[var(--theme-bg-tertiary)] border-[var(--theme-text-dim)]' : 'bg-[var(--theme-bg-secondary)] border-[var(--theme-border)]'} border p-4 rounded-lg hover:border-[var(--theme-text-dim)] hover:bg-[var(--theme-bg-tertiary)] transition-all cursor-pointer flex flex-col min-h-[132px]${unavailableCls}`}
       >
         {/* The title is the card: let it wrap to two lines instead of
             truncating at twenty characters, and gather every piece of meta
             at the bottom edge so the box has a top and a floor rather than
-            three stray lines. */}
+            three stray lines. Every card keeps room for two title lines and
+            a badge line, so the grid's cards come out one size whatever
+            each holds. */}
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-2 min-w-0 flex-1">
-            {selecting && <span className={`text-lg leading-none w-5 text-center flex-shrink-0 ${selected ? 'text-[var(--theme-accent)]' : 'text-[var(--theme-text-dim)]'}`} aria-hidden="true">{selected ? '●' : '○'}</span>}
+            {selecting && <SelectMark selected={selected} />}
             {isPinned && <span className="flex-shrink-0 mt-1"><PinGlyph /></span>}
             <div className="relative min-w-0 text-sm md:text-base">
-              <h3 className={`text-[var(--theme-text)] font-medium line-clamp-2 break-words${struckCls}`}>{title}</h3>
+              <h3 className={`text-[var(--theme-text)] font-medium line-clamp-2 break-words min-h-[2.5rem] md:min-h-[3rem]${struckCls}`}>{title}</h3>
               <Strike on={Boolean(slate.deleted_at)} top="0.72em" />
             </div>
             <span className="mt-1"><TagWords slate={slate} onTagFilter={onTagFilter} /></span>
           </div>
-          <SlateMenu slate={slate} {...menuProps} />
+          {dots}
         </div>
         {snippet}
 
         <div className="mt-auto pt-4 flex flex-col gap-2">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs min-h-4">
             <SlateBadges slate={slate} offline={offline} onCopy={onCopy} onKeep={onKeep} markLast />
           </div>
           <div className="flex items-center justify-between text-xs text-[var(--theme-text-dim)]">
@@ -455,15 +548,17 @@ function SlateItem({ slate, layout, onOpen, onTagFilter, menuProps, offline = fa
   } : {};
   return (
     <div
+      data-list-part ref={rowRef}
       onClick={open}
+      {...holdProps}
       {...dragProps}
       data-slate={slate.slate_number}
       className={`slate-item flex items-start md:items-center gap-3 px-2 py-3.5 ${editing ? 'bg-[var(--theme-bg-secondary)]' : ''} ${drag?.overId === slate.slate_number ? 'bg-[var(--theme-bg-tertiary)]' : ''} hover:bg-[var(--theme-bg-secondary)] cursor-pointer transition-colors${unavailableCls}`}
     >
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
-          {selecting && <span className={`text-lg leading-none w-5 text-center flex-shrink-0 ${selected ? 'text-[var(--theme-accent)]' : 'text-[var(--theme-text-dim)]'}`} aria-hidden="true">{selected ? '●' : '○'}</span>}
-          {isPinned && <PinGlyph />}
+          {selecting && <SelectMark selected={selected} />}
+          {isPinned && !filed && <PinGlyph />}
           <div className="relative min-w-0 text-sm md:text-base">
             <h3 className={`text-[var(--theme-text)] font-medium truncate min-w-0${struckCls}`}>{title}</h3>
             <Strike on={Boolean(slate.deleted_at)} top="50%" />
@@ -486,12 +581,12 @@ function SlateItem({ slate, layout, onOpen, onTagFilter, menuProps, offline = fa
         <span className="w-14 text-right">{formatDateShort(slate.updated_at)}</span>
       </div>
 
-      <SlateMenu slate={slate} {...menuProps} />
+      {dots}
     </div>
   );
 }
 
-export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenShared, onImport, onTrashed, currentSlateNumber = null }) {
+export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenShared, onImport, onTrashed, currentSlateNumber = null, selectRequest = 0 }) {
   const { online } = useConnectivity();
   // Which slates this device holds a copy of, and which are pinned to it
   const [deviceCopies, setDeviceCopies] = useState({ available: new Set(), kept: new Set(), offloaded: new Set(), pending: new Set() });
@@ -557,26 +652,31 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
     setSlates(prev => prev.map(s => s.slate_number === slateNumber ? { ...s, ...lockFields, updated_at: updatedAt ?? s.updated_at } : s));
   };
   // Lock a slate from its menu: fetch it, decrypt under the master key, save
-  // it re-keyed to the chosen secret
+  // it re-keyed to the chosen secret. It runs between uploads of the slate,
+  // so an edit just left on its way up lands before the slate is read.
   const lockFromList = async (slate, { secret, login }, ask) => {
     const master = await getSlateKey(userId);
     if (!master) throw new Error('no key');
     let recoveryKey = ask.recoveryKey;
     if (login) recoveryKey = await ensureLockRecovery({ login, info: ask.info });
-    const d = await fetchSlateForLock(slate);
-    if (d.is_locked) return;
-    const content = d.encryptedContent ? await decryptContent(d.encryptedContent, master) : (d.content || '');
-    const { lockFields, data } = await saveLockChange({ userId, slateNumber: slate.slate_number, content, masterKey: master, lockOn: true, secret, recoveryKey, baseUpdatedAt: d.updated_at });
-    noteLockChange(slate.slate_number, lockFields, data.updated_at);
+    await withSlateSend(userId, slate.slate_number, async () => {
+      const d = await fetchSlateForLock(slate);
+      if (d.is_locked) return;
+      const content = d.encryptedContent ? await decryptContent(d.encryptedContent, master) : (d.content || '');
+      const { lockFields, data } = await saveLockChange({ userId, slateNumber: slate.slate_number, content, masterKey: master, lockOn: true, secret, recoveryKey, baseUpdatedAt: d.updated_at });
+      noteLockChange(slate.slate_number, lockFields, data.updated_at);
+    });
   };
   // Remove a slate's lock: its doc key must be open (the secret, or recovery)
   const removeLockFromList = async (slate, docKey) => {
     const master = await getSlateKey(userId);
     if (!master) throw new Error('no key');
-    const d = await fetchSlateForLock(slate);
-    const content = d.encryptedContent ? await decryptContent(d.encryptedContent, docKey) : '';
-    const { lockFields, data } = await saveLockChange({ userId, slateNumber: slate.slate_number, content, masterKey: master, lockOn: false, baseUpdatedAt: d.updated_at });
-    noteLockChange(slate.slate_number, lockFields, data.updated_at);
+    await withSlateSend(userId, slate.slate_number, async () => {
+      const d = await fetchSlateForLock(slate);
+      const content = d.encryptedContent ? await decryptContent(d.encryptedContent, docKey) : '';
+      const { lockFields, data } = await saveLockChange({ userId, slateNumber: slate.slate_number, content, masterKey: master, lockOn: false, baseUpdatedAt: d.updated_at });
+      noteLockChange(slate.slate_number, lockFields, data.updated_at);
+    });
   };
   const toggleLock = async (slate, e) => {
     e.stopPropagation();
@@ -625,6 +725,7 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
     showToast(strings.writer.lock.recovered);
   };
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
+  // The app's folded sort and show line, open or not
   const [sortBy, setSortBy] = useState(() => remembered?.sortBy ?? 'recent'); // 'recent' | 'oldest' | 'a-z' | 'z-a' | 'words'
   const [viewMode, setViewMode] = useState(() => localStorage.getItem('justtype-slate-view') || 'list'); // 'list' | 'grid'
   // Phones always get the list, whatever preference the desktop toggle saved.
@@ -676,6 +777,8 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
   const dragRef = useRef(null);
   // Select mode: rows toggle instead of opening; the chosen ones export as one file
   const [selecting, setSelecting] = useState(false);
+  // The Mac's menu asked for select (App.jsx SELECT_SLATES)
+  useEffect(() => { if (selectRequest) setSelecting(true); }, [selectRequest]);
   const [selected, setSelected] = useState(() => new Set());
   const [exporting, setExporting] = useState(false);
   const [printItems, setPrintItems] = useState(null);
@@ -687,11 +790,10 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
   }, [slates, sharedSlates]);
   const allTags = useMemo(() => tagCounts.map(([t]) => t), [tagCounts]);
   const [visibilityFilter, setVisibilityFilter] = useState(() => remembered?.visibilityFilter ?? 'all'); // 'all' | 'public' | 'private' | 'archived'
-  const [collabFilter, setCollabFilter] = useState(() => remembered?.collabFilter ?? false); // true = only collaborative slates
   // The list as it was left: filters, search and scroll come back when the
   // writer hands back to it (see `remembered` at the top of the file)
   const rememberRef = useRef(null);
-  rememberRef.current = { searchQuery, sortBy, visibilityFilter, tagFilter, collabFilter };
+  rememberRef.current = { searchQuery, sortBy, visibilityFilter, tagFilter };
   useEffect(() => () => { remembered = { ...rememberRef.current, scrollTop: scrollRef.current?.scrollTop || 0 }; }, []);
   // Coming back from the writer, the list opens on the slate that was
   // being written: it sits in the middle of the screen, wherever it has
@@ -726,8 +828,14 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
     return () => clearTimeout(t);
   }, [searchQuery]);
 
+  // Loaded while the session check ran: when it comes back ('checking'
+  // becomes the session) the list is not loaded a second time
+  const loadedUnderRef = useRef(null);
   useEffect(() => {
     if (token) {
+      const prev = loadedUnderRef.current;
+      loadedUnderRef.current = token;
+      if (prev === 'checking' && token !== 'checking') return;
       loadSlates();
       loadCollab();
     }
@@ -898,7 +1006,7 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
             }
           }
 
-          const normalizedTitle = (typeof title === 'string' && title.trim()) ? title : strings.slates.untitled;
+          const normalizedTitle = (typeof title === 'string' && title.trim()) ? capTitle(title) : strings.slates.untitled;
           return { ...slate, title: normalizedTitle, tags };
         }));
 
@@ -924,7 +1032,7 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
         data = data.map(slate => ({
           ...slate,
           title: (typeof slate.title === 'string' && slate.title.trim())
-            ? slate.title
+            ? capTitle(slate.title)
             : (slate.encrypted_title ? strings.slates.lockedTitle : strings.slates.untitled),
           tags: [],
         }));
@@ -950,8 +1058,13 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
   // Fetch these slates into the device store, two at a time and paced under
   // the api rate limit, refreshing the marks as each lands. A refusal stops
   // the run; whatever is left waits for the next list load.
-  const copyToDevice = async (numbers) => {
-    if (!userId || !numbers.length || !isOnline()) return;
+  const copyToDevice = async (all) => {
+    if (!userId || !all.length || !isOnline()) return;
+    // A slate with an edit still queued keeps its copy as it is: that copy
+    // holds text the server has not seen yet
+    const queued = new Set((await getPending(userId).catch(() => [])).map(p => String(p.slateNumber)));
+    const numbers = all.filter(n => !queued.has(String(n)));
+    if (!numbers.length) return;
     setCopying(prev => new Set([...prev, ...numbers]));
     const queue = [...numbers];
     const done = (n) => setCopying(prev => { const s = new Set(prev); s.delete(n); return s; });
@@ -1416,10 +1529,32 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
     }
   };
 
-  const openTagsEditor = (slate, e) => {
+  const openTagsEditor = async (slate, e) => {
     e.stopPropagation();
     e.preventDefault();
     setOpenMenuId(null);
+    // In the app the phone draws the sheet; what is ticked when it closes is
+    // what the slate keeps
+    if (canNativeMenu) {
+      const current = Array.isArray(slate.tags) ? slate.tags : [];
+      const picked = await nativeTags({
+        title: strings.slates.tags.title,
+        subtitle: slate.title || strings.slates.untitled,
+        placeholder: strings.slates.tags.newPlaceholder,
+        tooMany: strings.slates.tags.tooMany(MAX_TAGS_PER_SLATE),
+        maxTags: MAX_TAGS_PER_SLATE,
+        maxLength: MAX_TAG_LENGTH,
+        tags: current,
+        library: allTags,
+      });
+      if (picked) {
+        if (picked.length !== current.length || picked.some((t, i) => t !== current[i])) {
+          const error = await writeTags(slate.slate_number, picked);
+          if (error) showToast(error);
+        }
+        return;
+      }
+    }
     setTagInput('');
     setTagError('');
     setTagsModal({
@@ -1441,25 +1576,26 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
 
   const normalizeTag = (raw) => raw.trim().toLowerCase();
 
+  // Why a tag cannot join these, or null
+  const tagProblem = (tag, tags) => (
+    !TAG_REGEX.test(tag) ? strings.slates.tags.invalidTag
+      : tag.length > MAX_TAG_LENGTH ? strings.slates.tags.tooLong(MAX_TAG_LENGTH)
+      : tags.length >= MAX_TAGS_PER_SLATE ? strings.slates.tags.tooMany(MAX_TAGS_PER_SLATE)
+      : null
+  );
+
   const addTagFromInput = () => {
     const next = normalizeTag(tagInput);
     setTagError('');
 
     if (!next) return;
-    if (!TAG_REGEX.test(next)) {
-      setTagError(strings.slates.tags.invalidTag);
-      return;
-    }
-    if (next.length > MAX_TAG_LENGTH) {
-      setTagError(strings.slates.tags.tooLong(MAX_TAG_LENGTH));
-      return;
-    }
-    if (tagsModal.tags.length >= MAX_TAGS_PER_SLATE) {
-      setTagError(strings.slates.tags.tooMany(MAX_TAGS_PER_SLATE));
-      return;
-    }
     if (tagsModal.tags.includes(next)) {
       setTagInput('');
+      return;
+    }
+    const problem = tagProblem(next, tagsModal.tags);
+    if (problem) {
+      setTagError(problem);
       return;
     }
 
@@ -1471,25 +1607,19 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
     setTagsModal(prev => ({ ...prev, tags: prev.tags.filter(t => t !== tag) }));
   };
 
-  const saveTags = async () => {
-    setTagError('');
-    setTagsSaving(true);
-
+  // Encrypts and saves a slate's tags: null once saved, else what went wrong
+  const writeTags = async (slateId, tags) => {
     try {
       const slateKey = userId ? await getSlateKey(userId) : null;
-      if (!slateKey) {
-        setTagError(strings.slates.tags.unlockRequired);
-        setTagsSaving(false);
-        return;
-      }
+      if (!slateKey) return strings.slates.tags.unlockRequired;
 
-      const normalized = tagsModal.tags
+      const normalized = tags
         .map(t => normalizeTag(t))
         .filter(Boolean);
 
       // Collab slates: tags go under the shared doc key so members see them too.
       let tagsKey = slateKey;
-      const tagSlate = slates.find(s => s.slate_number === tagsModal.slateId);
+      const tagSlate = slates.find(s => s.slate_number === slateId);
       if (tagSlate && tagSlate.is_collab && tagSlate.collab_wrapped_key) {
         try {
           tagsKey = await unwrapKey(tagSlate.collab_wrapped_key, slateKey);
@@ -1502,7 +1632,7 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
         ? await encryptTags(normalized, tagsKey)
         : null;
 
-      const response = await fetch(`${API_URL}/slates/${tagsModal.slateId}/metadata`, {
+      const response = await fetch(`${API_URL}/slates/${slateId}/metadata`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
@@ -1510,27 +1640,43 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
       });
 
       const data = await response.json();
-
-      if (!response.ok) {
-        setTagError(data.error || strings.errors.tagsSaveFailed);
-        setTagsSaving(false);
-        return;
-      }
+      if (!response.ok) return data.error || strings.errors.tagsSaveFailed;
 
       setSlates(prevSlates =>
         prevSlates.map(s =>
-          s.slate_number === tagsModal.slateId
+          s.slate_number === slateId
             ? { ...s, tags: normalized, encrypted_tags: encryptedTagsBlob }
             : s
         )
       );
-
-      closeTagsEditor();
+      return null;
     } catch (err) {
       console.error('Failed to save tags:', err);
-      setTagError(strings.errors.tagsSaveFailed);
-      setTagsSaving(false);
+      return strings.errors.tagsSaveFailed;
     }
+  };
+
+  const saveTags = async () => {
+    setTagError('');
+    // A tag still in the field goes with the save, as if added
+    let tags = tagsModal.tags;
+    const typed = normalizeTag(tagInput);
+    if (typed && !tags.includes(typed)) {
+      const problem = tagProblem(typed, tags);
+      if (problem) {
+        setTagError(problem);
+        return;
+      }
+      tags = [...tags, typed];
+    }
+    setTagsSaving(true);
+    const error = await writeTags(tagsModal.slateId, tags);
+    if (error) {
+      setTagError(error);
+      setTagsSaving(false);
+      return;
+    }
+    closeTagsEditor();
   };
 
   const togglePublish = async (slate, e) => {
@@ -1711,10 +1857,6 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
       if (visibilityFilter === 'public' && !slate.is_published) return false;
       if (visibilityFilter === 'private' && slate.is_published) return false;
 
-      if (collabFilter && !slate.is_collab) {
-        return false;
-      }
-
       if (activeTag && !tags.includes(activeTag)) {
         return false;
       }
@@ -1760,7 +1902,22 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
 
       return compareBySort(a, b);
     });
-  }, [slates, sharedSlates, debouncedSearchQuery, contentHits, tagFilter, collabFilter, visibilityFilter, sortBy]);
+  }, [slates, sharedSlates, debouncedSearchQuery, contentHits, tagFilter, visibilityFilter, sortBy]);
+
+  // By date, the list reads as a ledger of days (the list layout only; the
+  // grid's cards keep their own dates)
+  const ledger = (sortBy === 'recent' || sortBy === 'oldest') && effectiveViewMode === 'list';
+  const slateGroups = useMemo(() => {
+    if (!ledger) return [{ key: 'all', slates: filteredAndSortedSlates }];
+    const now = new Date();
+    const groups = [];
+    for (const slate of filteredAndSortedSlates) {
+      const day = dayOf(slate, now);
+      if (groups.at(-1)?.key !== day.key) groups.push({ ...day, slates: [] });
+      groups.at(-1).slates.push(slate);
+    }
+    return groups;
+  }, [filteredAndSortedSlates, ledger]);
 
   if (loading) {
     return (
@@ -1771,7 +1928,7 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
   }
 
   const hasAnySlates = slates.length > 0 || sharedSlates.length > 0;
-  const hasCollabSlates = slates.some(s => s.is_collab) || sharedSlates.length > 0;
+
 
   return (
     <div ref={scrollRef} className="h-full overflow-y-auto">
@@ -1780,7 +1937,7 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
           <h1 className="text-xl md:text-2xl text-[var(--theme-text)]">{strings.slates.title}</h1>
           <button
             onClick={onNewSlate}
-            className="border border-[var(--theme-border)] text-[var(--theme-text)] px-4 md:px-6 py-2 rounded hover:bg-[var(--theme-accent)] hover:text-[var(--theme-bg)] hover:border-[var(--theme-accent)] transition-all duration-300 text-xs md:text-sm"
+            className="new-slate-button border border-[var(--theme-border)] text-[var(--theme-text)] px-4 md:px-6 py-2 rounded hover:bg-[var(--theme-accent)] hover:text-[var(--theme-bg)] hover:border-[var(--theme-accent)] transition-all duration-300 text-xs md:text-sm"
           >
             {strings.slates.newSlate}
           </button>
@@ -1822,7 +1979,7 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
         {/* Search with the verbs and the two layouts after it, as words and
             glyphs; sort and show on the line below; tags on a line of their own */}
         {hasAnySlates && (
-          <div className="sticky top-0 z-20 -mt-2 pt-2 pb-3 mb-3 bg-[var(--theme-bg)] flex flex-col gap-3">
+          <div className="slates-bar sticky top-0 z-20 -mt-2 pt-2 pb-3 mb-3 bg-[var(--theme-bg)] flex flex-col gap-3">
             {/* The list slides under a short fade rather than a hard edge */}
             <div aria-hidden="true" className="absolute left-0 right-0 top-full h-4 bg-gradient-to-b from-[var(--theme-bg)] to-transparent pointer-events-none" />
             <div className="flex items-center gap-4">
@@ -1854,7 +2011,7 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
                 </button>
                 {/* The two layouts (desktop only: both are one column on a
                     phone, so there was nothing to switch) */}
-                <span className="hidden md:inline-flex items-center gap-x-2 ml-2">
+                <span className="view-toggle hidden md:inline-flex items-center gap-x-2 ml-2">
                   {[
                     ['list', strings.slates.viewToggle.list, <><rect x="1" y="2" width="14" height="2" rx="0.5"/><rect x="1" y="7" width="14" height="2" rx="0.5"/><rect x="1" y="12" width="14" height="2" rx="0.5"/></>],
                     ['grid', strings.slates.viewToggle.grid, <><rect x="1" y="1" width="6" height="6" rx="1"/><rect x="9" y="1" width="6" height="6" rx="1"/><rect x="1" y="9" width="6" height="6" rx="1"/><rect x="9" y="9" width="6" height="6" rx="1"/></>],
@@ -1863,6 +2020,7 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
                       key={mode}
                       onClick={() => withViewTransition(() => setViewMode(mode))}
                       aria-label={title}
+                      aria-pressed={viewMode === mode}
                       className={`p-1 transition-colors ${viewMode === mode ? 'text-[var(--theme-text)]' : 'text-[var(--theme-text-dim)] hover:text-[var(--theme-text)]'}`}
                     >
                       <svg className="w-3.5 h-3.5" viewBox="0 0 16 16" fill="currentColor">{shape}</svg>
@@ -1873,41 +2031,23 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
             </div>
 
             <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs md:text-sm">
-              <ChoiceRow
-                swipe
-                icon={SortIcon}
-                label={strings.slates.sortLabel}
-                options={SORT_OPTIONS}
-                value={sortBy}
-                onChange={setSortBy}
-              />
-              <ChoiceRow
-                swipe
-                icon={EyeIcon}
-                label={strings.slates.filterVisibility}
-                options={[
-                  { id: 'all', label: strings.slates.filterVisibilityAll },
-                  { id: 'public', label: strings.slates.filterVisibilityPublic },
-                  { id: 'private', label: strings.slates.filterVisibilityPrivate },
-                  { id: 'archived', label: strings.slates.filterVisibilityArchived },
-                  { id: 'trash', label: strings.slates.filterVisibilityTrash, tone: 'danger' },
-                ]}
-                value={visibilityFilter}
-                onChange={setVisibilityFilter}
-              />
-              {hasCollabSlates && (
                 <ChoiceRow
                   swipe
-                  label={strings.collab.filter.label}
-                  options={[
-                    { id: 'all', label: strings.collab.filter.all },
-                    { id: 'collab', label: strings.collab.filter.collab },
-                  ]}
-                  value={collabFilter ? 'collab' : 'all'}
-                  onChange={(id) => setCollabFilter(id === 'collab')}
+                  icon={SortIcon}
+                  label={strings.slates.sortLabel}
+                  options={SORT_OPTIONS}
+                  value={sortBy}
+                  onChange={setSortBy}
                 />
-              )}
-            </div>
+                <ChoiceRow
+                  swipe
+                  icon={EyeIcon}
+                  label={strings.slates.filterVisibility}
+                  options={VISIBILITY_OPTIONS()}
+                  value={visibilityFilter}
+                  onChange={setVisibilityFilter}
+                />
+              </div>
             {/* Every tag in the library, a row of its own under sort and show.
                 Editing adds a small menu after each tag (rename in place, or
                 remove from every slate); the menus grow in beside the words,
@@ -1955,14 +2095,15 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
                         transition: 'width 250ms ease-out, margin-left 250ms ease-out, opacity 250ms ease-out',
                       }}
                     >
-                      <DotMenu small isOpen={openMenuId === `tag:${o.id}`} onToggle={(e) => toggleMenu(`tag:${o.id}`, e)}>
-                        <button onClick={(e) => { e.stopPropagation(); setOpenMenuId(null); setTagEdit({ tag: o.id, draft: o.id }); }} className={menuItemCls(false)}>
-                          {strings.slates.tags.rename}
-                        </button>
-                        <button onClick={(e) => { e.stopPropagation(); setOpenMenuId(null); removeTagEverywhere(o.id); }} className={menuItemCls(true)}>
-                          {strings.slates.tags.remove}
-                        </button>
-                      </DotMenu>
+                      <DotMenu
+                        small
+                        isOpen={openMenuId === `tag:${o.id}`}
+                        onToggle={(e) => toggleMenu(`tag:${o.id}`, e)}
+                        items={[
+                          { id: 'rename', label: strings.slates.tags.rename, onClick: (e) => { e.stopPropagation(); setOpenMenuId(null); setTagEdit({ tag: o.id, draft: o.id }); } },
+                          { id: 'remove', label: strings.slates.tags.remove, danger: true, onClick: (e) => { e.stopPropagation(); setOpenMenuId(null); removeTagEverywhere(o.id); } },
+                        ]}
+                      />
                     </span>
                   )}
                 />
@@ -2018,57 +2159,81 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
         </div>
       ) : (
         <div
-          key={`${effectiveViewMode}:${sortBy}:${visibilityFilter}:${collabFilter}`}
-          className={`animate-[fadeIn_0.3s_ease-out] ${
-            effectiveViewMode === 'list'
-              ? 'border-y border-[var(--theme-border-light)] divide-y divide-[var(--theme-border-light)]'
-              : 'grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4'
-          }`}
+          key={`${effectiveViewMode}:${sortBy}:${visibilityFilter}`}
+          className={`animate-[fadeIn_0.3s_ease-out] ${effectiveViewMode !== 'list' ? ''
+            // On a phone each day is its own ruled block under its heading
+            : ledger ? 'md:border-y md:border-[var(--theme-border-light)] md:divide-y md:divide-[var(--theme-border-light)]'
+            : 'border-y border-[var(--theme-border-light)] divide-y divide-[var(--theme-border-light)]'}`}
         >
-          {filteredAndSortedSlates.map((slate) => (
-            <SlateItem
-              key={slate.slate_number}
-              drag={effectiveViewMode === 'list' && !slate.shared && !slate.deleted_at ? drag : null}
-              slate={{
-                ...slate,
-                kept: deviceCopies.kept.has(slate.slate_number),
-                available: deviceCopies.available.has(slate.slate_number),
-                offloaded: deviceCopies.offloaded.has(slate.slate_number),
-                pending: slate.local || deviceCopies.pending.has(slate.slate_number),
-                syncing: syncing.has(slate.slate_number),
-                justSynced: justSynced.has(slate.slate_number),
-                copying: copying.has(slate.slate_number),
-                unlockedHere: isOpen(slate.slate_number),
-              }}
-              offline={!online}
-              hit={contentHits.get(slate.slate_number) || null}
-              editing={currentSlateNumber != null && slate.slate_number === currentSlateNumber}
-              onCopy={(e) => copySlateNow(slate, e)}
-              onKeep={(e) => toggleKeepOffline(slate, e)}
-              layout={effectiveViewMode === 'list' ? 'row' : 'card'}
-              selecting={selecting && !slate.shared}
-              selected={selected.has(slate.slate_number)}
-              onOpen={() => (selecting ? (!slate.shared && toggleSelected(slate.slate_number)) : slate.shared ? (onOpenShared && onOpenShared(slate.sharedSlateId)) : onSelectSlate(slate))}
-              onTagFilter={setTagFilter}
-              menuProps={{
-                isOpen: openMenuId === slate.slate_number,
-                onToggle: (e) => toggleMenu(slate.slate_number, e),
-                onPin: (e) => togglePin(slate, e),
-                onMoveUp: slate.pinned_at && pinnedInOrder().findIndex(s => s.slate_number === slate.slate_number) > 0 ? (e) => movePinned(slate, -1, e) : null,
-                onMoveDown: slate.pinned_at && (() => { const l = pinnedInOrder(); const i = l.findIndex(s => s.slate_number === slate.slate_number); return i >= 0 && i < l.length - 1; })() ? (e) => movePinned(slate, 1, e) : null,
-                onTags: (e) => openTagsEditor(slate, e),
-                onOffload: (e) => offloadFromDevice(slate, e),
-                onCopyToDevice: (e) => copySlateNow(slate, e),
-                onPublish: (e) => togglePublish(slate, e),
-                onLock: (e) => toggleLock(slate, e),
-                onArchive: (e) => toggleArchive(slate, e),
-                onDelete: (e) => trashSlate(slate, e),
-                onRestore: (e) => restoreSlate(slate, e),
-                onDeleteForever: (e) => deleteForever(slate, e),
-                onLeave: (e) => handleLeaveClick(slate, e),
-                leaveArmed: leaveConfirmId === slate.sharedSlateId,
-              }}
-            />
+          {slateGroups.map((group) => (
+            <section key={group.key} className={ledger ? 'md:flex md:items-start' : ''}>
+              {/* The day, once: beside its first slate on a wide screen, over
+                  its slates on a phone. It rides along the top while they
+                  scroll by, until the next day takes over */}
+              {ledger && (
+                <div
+                  data-list-part
+                  className={`sticky z-10 md:z-auto flex-shrink-0 md:w-28 px-2 pt-8 pb-2.5 md:pr-0 md:py-3.5 text-xs md:text-sm md:leading-6 tracking-wide md:tracking-normal text-[var(--theme-text-muted)] md:text-[var(--theme-text-dim)] bg-[var(--theme-bg)] md:bg-transparent`}
+                  style={{ top: inShell ? 'env(safe-area-inset-top)' : 0 }}
+                >
+                  {group.label}
+                </div>
+              )}
+              <div
+                className={effectiveViewMode === 'list'
+                  // Each slate ruled off; in the ledger the rule starts after
+                  // the date, and a full one marks a new day
+                  ? `divide-y divide-[var(--theme-border-light)] ${ledger ? 'min-w-0 md:flex-1 max-md:border-y max-md:border-[var(--theme-border-light)]' : ''}`
+                  : 'grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4'}
+              >
+                {group.slates.map((slate) => (
+                  <SlateItem
+                    key={slate.slate_number}
+                    drag={effectiveViewMode === 'list' && !slate.shared && !slate.deleted_at ? drag : null}
+                    slate={{
+                      ...slate,
+                      kept: deviceCopies.kept.has(slate.slate_number),
+                      available: deviceCopies.available.has(slate.slate_number),
+                      offloaded: deviceCopies.offloaded.has(slate.slate_number),
+                      pending: slate.local || deviceCopies.pending.has(slate.slate_number),
+                      syncing: syncing.has(slate.slate_number),
+                      justSynced: justSynced.has(slate.slate_number),
+                      copying: copying.has(slate.slate_number),
+                      unlockedHere: isOpen(slate.slate_number),
+                    }}
+                    offline={!online}
+                    hit={contentHits.get(slate.slate_number) || null}
+                    editing={currentSlateNumber != null && slate.slate_number === currentSlateNumber}
+                    onCopy={(e) => copySlateNow(slate, e)}
+                    onKeep={(e) => toggleKeepOffline(slate, e)}
+                    layout={effectiveViewMode === 'list' ? 'row' : 'card'}
+                    filed={ledger}
+                    selecting={selecting && !slate.shared}
+                    selected={selected.has(slate.slate_number)}
+                    onOpen={() => (selecting ? (!slate.shared && toggleSelected(slate.slate_number)) : slate.shared ? (onOpenShared && onOpenShared(slate.sharedSlateId)) : onSelectSlate(slate))}
+                    onTagFilter={setTagFilter}
+                    menuProps={{
+                      isOpen: openMenuId === slate.slate_number,
+                      onToggle: (e) => toggleMenu(slate.slate_number, e),
+                      onPin: (e) => togglePin(slate, e),
+                      onMoveUp: slate.pinned_at && pinnedInOrder().findIndex(s => s.slate_number === slate.slate_number) > 0 ? (e) => movePinned(slate, -1, e) : null,
+                      onMoveDown: slate.pinned_at && (() => { const l = pinnedInOrder(); const i = l.findIndex(s => s.slate_number === slate.slate_number); return i >= 0 && i < l.length - 1; })() ? (e) => movePinned(slate, 1, e) : null,
+                      onTags: (e) => openTagsEditor(slate, e),
+                      onOffload: (e) => offloadFromDevice(slate, e),
+                      onCopyToDevice: (e) => copySlateNow(slate, e),
+                      onPublish: (e) => togglePublish(slate, e),
+                      onLock: (e) => toggleLock(slate, e),
+                      onArchive: (e) => toggleArchive(slate, e),
+                      onDelete: (e) => trashSlate(slate, e),
+                      onRestore: (e) => restoreSlate(slate, e),
+                      onDeleteForever: (e) => deleteForever(slate, e),
+                      onLeave: (e) => handleLeaveClick(slate, e),
+                      leaveArmed: leaveConfirmId === slate.sharedSlateId,
+                    }}
+                  />
+                ))}
+              </div>
+            </section>
           ))}
         </div>
       )}
@@ -2124,24 +2289,28 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
             <h2 className="text-lg md:text-xl text-[var(--theme-text)] mb-1">{strings.slates.tags.title}</h2>
             <p className="text-xs text-[var(--theme-text-dim)] mb-5 truncate">{tagsModal.slateTitle}</p>
 
-            <div className="flex flex-wrap gap-2 mb-4 min-h-[28px]">
+            {/* The slate's tags as chips (a tap takes one off), then one
+                field that adds on return, then the library's other tags to
+                add with a tap */}
+            <div className="flex flex-wrap gap-2 mb-4 min-h-[30px]">
               {tagsModal.tags.length === 0 ? (
-                <span className="text-xs text-[var(--theme-text-dim)]">{strings.slates.tags.emptyHint}</span>
+                <span className="text-xs leading-[30px] text-[var(--theme-text-dim)]">{strings.slates.tags.emptyHint}</span>
               ) : (
                 tagsModal.tags.map(tag => (
                   <button
                     key={tag}
                     onClick={() => removeTag(tag)}
-                    className="text-xs px-2 py-1 rounded border border-[var(--theme-border)] text-[var(--theme-text-muted)] hover:text-[var(--theme-text)] hover:border-[var(--theme-text-dim)] hover:bg-[var(--theme-bg-tertiary)] transition-colors"
-                    title={tag}
+                    className="group inline-flex items-center gap-1.5 h-[30px] pl-3 pr-2 rounded bg-[var(--theme-bg-tertiary)] text-xs text-[var(--theme-text)] transition-colors"
+                    title={strings.slates.tags.remove}
                   >
-                    {tag} <span className="text-[var(--theme-text-dim)] ml-2">x</span>
+                    {tag}
+                    <svg className="w-3 h-3 text-[var(--theme-text-dim)] group-hover:text-[var(--theme-text)] transition-colors" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg>
                   </button>
                 ))
               )}
             </div>
 
-            <div className="flex gap-2 mb-3">
+            <div className="relative mb-3">
               <input
                 type="text"
                 value={tagInput}
@@ -2152,16 +2321,39 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
                     addTagFromInput();
                   }
                 }}
+                enterKeyHint="done"
+                autoCapitalize="none"
+                autoCorrect="off"
                 placeholder={strings.slates.tags.addPlaceholder}
-                className="flex-1 h-10 bg-[var(--theme-bg)] border border-[var(--theme-border)] rounded px-3 focus:outline-none focus:border-[var(--theme-text-dim)] text-[var(--theme-text)] text-sm placeholder-[var(--theme-text-dim)]"
+                className="w-full h-10 bg-[var(--theme-bg)] border border-[var(--theme-border)] rounded pl-3 pr-16 focus:outline-none focus:border-[var(--theme-text-dim)] text-[var(--theme-text)] text-sm placeholder-[var(--theme-text-dim)]"
               />
-              <button
-                onClick={addTagFromInput}
-                className="h-10 px-4 rounded border border-[var(--theme-border)] text-[var(--theme-text)] hover:bg-[var(--theme-bg-tertiary)] hover:border-[var(--theme-text-dim)] transition-colors text-sm"
-              >
-                {strings.slates.tags.addButton}
-              </button>
+              {tagInput.trim() && (
+                <button
+                  onClick={addTagFromInput}
+                  className="absolute right-1 top-1 h-8 px-3 rounded bg-[var(--theme-bg-tertiary)] text-[var(--theme-text)] text-xs animate-[fadeIn_0.15s_ease-out]"
+                >
+                  {strings.slates.tags.addButton}
+                </button>
+              )}
             </div>
+
+            {(() => {
+              const typed = normalizeTag(tagInput);
+              const others = allTags.filter(t => !tagsModal.tags.includes(t) && (!typed || t.includes(typed)));
+              return others.length > 0 && (
+                <div className="flex flex-wrap gap-2 mb-4">
+                  {others.map(tag => (
+                    <button
+                      key={tag}
+                      onClick={() => { setTagError(''); setTagInput(''); setTagsModal(prev => (prev.tags.length >= MAX_TAGS_PER_SLATE ? prev : { ...prev, tags: [...prev.tags, tag] })); }}
+                      className="h-[30px] px-3 rounded border border-dashed border-[var(--theme-border)] text-xs text-[var(--theme-text-dim)] hover:text-[var(--theme-text)] hover:border-[var(--theme-text-dim)] transition-colors"
+                    >
+                      + {tag}
+                    </button>
+                  ))}
+                </div>
+              );
+            })()}
 
             {tagError && (
               <div className="text-xs text-[var(--theme-red)] mb-4">
@@ -2190,29 +2382,28 @@ export function SlateManager({ token, userId, onSelectSlate, onNewSlate, onOpenS
       )}
       </div>
       {toastNode}
-      {lockAsk && lockAsk.mode === 'recover' && (
-        <LockRecoverModal
-          ways={lockAsk.ways}
-          loginKind={loginKind()}
-          onVerify={(via) => verifyRecoveryWay(lockAsk.slate, via, lockAsk.info)}
-          onRecover={handleLockAskRecover}
-          onClose={() => setLockAsk(null)}
-        />
-      )}
-      {lockAsk && lockAsk.mode !== 'recover' && (
-        <div className="fixed inset-0 bg-black/30 backdrop-blur-md animate-modal-overlay z-[60] flex items-center justify-center p-4" onClick={() => setLockAsk(null)}>
-          <div className="bg-[var(--theme-bg-secondary)] border border-[var(--theme-border)] rounded animate-modal-content py-8 max-w-sm w-full" onClick={(e) => e.stopPropagation()}>
-            <LockPanel
-              mode={lockAsk.mode}
-              needsLogin={!!lockAsk.needsLogin}
-              loginKind={loginKind()}
-              ways={lockAsk.recoveryKey ? waysOf(lockAsk.recoveryKey) : null}
-              onVerify={lockAsk.mode === 'gate' ? undefined : verifyLogin}
-              onSubmit={handleLockAskSubmit}
-              onForgot={lockAsk.mode === 'gate' && lockAsk.slate.lock_recovery_wrapped_key ? handleLockAskForgot : undefined}
-              onCancel={() => setLockAsk(null)}
-            />
-          </div>
+      {/* A lock change asked for from a slate's menu: the column takes the
+          page, as it does on a locked slate, and "never mind" gives the
+          list back. A forgotten secret is asked for in the same place. */}
+      {lockAsk && (
+        <div className="secret-page fixed inset-0 p-4 z-[60] bg-[var(--theme-bg)] overflow-y-auto animate-modal-overlay">
+          <LockPanel
+            key={lockAsk.slate.slate_number}
+            mode={lockAsk.mode === 'recover' ? 'gate' : lockAsk.mode}
+            needsLogin={!!lockAsk.needsLogin}
+            loginKind={loginKind()}
+            ways={lockAsk.recoveryKey ? waysOf(lockAsk.recoveryKey) : null}
+            onVerify={lockAsk.mode === 'setup' ? verifyLogin : undefined}
+            onSubmit={handleLockAskSubmit}
+            onForgot={lockAsk.mode === 'gate' && lockAsk.slate.lock_recovery_wrapped_key ? handleLockAskForgot : undefined}
+            recover={lockAsk.mode === 'recover' ? {
+              ways: lockAsk.ways,
+              onVerify: (via) => verifyRecoveryWay(lockAsk.slate, via, lockAsk.info),
+              onRecover: handleLockAskRecover,
+              onClose: () => setLockAsk({ ...lockAsk, mode: 'gate' }),
+            } : null}
+            onCancel={() => setLockAsk(null)}
+          />
         </div>
       )}
     </div>

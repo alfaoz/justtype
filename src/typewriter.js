@@ -44,7 +44,23 @@ export function centerTextareaCaret(scroller, ta) {
   const inner = ta.scrollHeight > ta.clientHeight + 1;
   const el = inner ? ta : scroller;
   if (!el) return;
-  const target = Math.max(0, (inner ? caret : ta.offsetTop + caret) - el.clientHeight / 2);
+  // In the iOS shell the keyboard covers the bottom of the scroller (--kb)
+  const kb = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--kb')) || 0;
+  const target = Math.max(0, (inner ? caret : ta.offsetTop + caret) - (el.clientHeight - kb) / 2);
   if (Math.abs(el.scrollTop - target) < 2) return;
   el.scrollTo({ top: target, behavior: 'smooth' });
+}
+
+// The plain editor in the app: iOS follows the caret only down to the
+// keyboard, where the dock covers it, so after that the caret's line is
+// lifted on until it rests `clear` px above the bottom of what shows
+export function liftTextareaCaret(scroller, ta, clear, kb) {
+  if (!ta) return;
+  const line = parseFloat(getComputedStyle(ta).lineHeight) || 24;
+  const inner = ta.scrollHeight > ta.clientHeight + 1;
+  const el = inner ? ta : scroller;
+  if (!el) return;
+  const bottom = Math.min(el.getBoundingClientRect().bottom, window.innerHeight - kb) - clear;
+  const caret = ta.getBoundingClientRect().top + caretTop(ta) - ta.scrollTop + line;
+  if (caret > bottom + 1) el.scrollTop += caret - bottom;
 }

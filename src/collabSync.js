@@ -4,19 +4,26 @@
 // doc key is the caller's job (see src/collab.js for the key handling).
 //
 // subscribeCollab(slateId, onEvent) joins the slate's room (auth rides on the
-// session cookie) and delivers every server frame for that slate to onEvent:
-//   {type:'joined', version, snapshotVersion}
-//   {type:'update', version, payload, authorId, seq?}
-//   {type:'updates', updates:[{version,payload}], more}   (fetch reply)
+// session cookie; in the iOS app, on a one-use ticket, see wsUrl) and delivers every server frame for that slate to onEvent:
+//   {type:'joined', version, snapshotVersion, epoch}
+//   {type:'update', version, payload, authorId}   someone else's update
+//   {type:'ack', version, seq, compact?}   our own update, logged at version
+//   {type:'updates', updates:[{version,payload}], more, snapshotVersion}   (fetch reply)
+//   {type:'snapshot', version}   a snapshot was stored
 //   {type:'awareness', payload, authorId}
 //   {type:'changed'}       canonical blob changed -> refetch
 //   {type:'removed'}       access revoked / collab disabled
 //   {type:'peer_left', authorId}  user's last socket left the room
-//   {type:'error', error, code?}  routed only when the server tagged a slateId
+//   {type:'error', error, code?, seq?}  routed only when the server tagged a slateId;
+//                          seq names a refused update of ours
 //   {type:'reconnected'}   socket re-established (synthetic, local)
 // Returns an unsubscribe function; the socket closes when no rooms remain.
 
+import { API_URL, PUBLIC_URL } from './config';
+import { inApp } from './shell';
+
 let socket = null;
+let opening = false;
 let openPromise = null;
 let backoffMs = 1000;
 let reconnectTimer = null;
@@ -25,7 +32,22 @@ let intentionallyClosed = false;
 // Map<slateId, Set<fn>>
 const listeners = new Map();
 
-const wsUrl = () => `${window.location.origin.replace(/^http/, 'ws')}/collab/ws`;
+// The socket lives where the API does: the page's own origin on the web, the
+// API's host in the iOS app (whose page is capacitor://, not https). The app's
+// session cookie sits in the phone's native store, out of a WebSocket's
+// reach, so the app first asks for a one-use ticket over its native HTTP.
+async function wsUrl() {
+  // The Mac app's API is relative to a capacitor:// page, whose URL origin is
+  // "null": the socket goes to the public site's host instead
+  const apiOrigin = new URL(API_URL, window.location.href).origin;
+  const origin = /^https?:/.test(apiOrigin) ? apiOrigin : new URL(PUBLIC_URL).origin;
+  const base = `${origin.replace(/^http/, 'ws')}/collab/ws`;
+  if (!inApp) return base;
+  const response = await fetch(`${API_URL}/collab/ticket`, { method: 'POST', credentials: 'include' });
+  if (!response.ok) throw new Error('no ticket');
+  const { ticket } = await response.json();
+  return `${base}?ticket=${encodeURIComponent(ticket)}`;
+}
 
 function dispatch(slateId, event) {
   const set = listeners.get(slateId);
@@ -56,18 +78,21 @@ function scheduleReconnect() {
 }
 
 function connect(isReconnect = false) {
-  if (socket && (socket.readyState === 0 || socket.readyState === 1)) return openPromise;
+  if (opening || (socket && (socket.readyState === 0 || socket.readyState === 1))) return openPromise;
   intentionallyClosed = false;
-  openPromise = new Promise((resolve) => {
+  opening = true;
+  openPromise = new Promise((resolve) => (async () => {
     let ws;
     try {
-      ws = new WebSocket(wsUrl());
+      ws = new WebSocket(await wsUrl());
     } catch (e) {
       console.warn('collab socket failed to open', e);
+      opening = false;
       scheduleReconnect();
       resolve(false);
       return;
     }
+    opening = false;
     socket = ws;
     ws.onopen = () => {
       backoffMs = 1000;
@@ -88,7 +113,7 @@ function connect(isReconnect = false) {
       resolve(false);
     };
     ws.onerror = () => { /* onclose follows and schedules the retry */ };
-  });
+  })());
   return openPromise;
 }
 
@@ -133,8 +158,8 @@ export function requestCollabJoin(slateId) {
   else connect();
 }
 
-// Fire an encrypted update into the slate's room. seq is echoed back on the
-// sender's own copy so callers can match acks; epoch is the key-rotation
+// Fire an encrypted update into the slate's room. seq comes back on the ack
+// (or on the error that refuses it) so callers can match them; epoch is the key-rotation
 // counter from the joined frame (the server rejects stale epochs). Returns
 // false if the socket isn't open (caller decides whether to queue or drop).
 export function sendCollabUpdate(slateId, payload, seq, epoch) {

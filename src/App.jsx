@@ -8,8 +8,7 @@ import { ManageSubscription } from './components/ManageSubscription';
 import { NotFound } from './components/NotFound';
 import { WhatsNewModal } from './components/WhatsNewModal';
 import { CommandPalette } from './components/CommandPalette';
-import { CliPair } from './components/CliPair';
-import { Cli } from './components/Cli';
+import { slateLink } from './slateLinks';
 import { DevPortal } from './components/DevPortal';
 import { AuthorizeShare } from './components/AuthorizeShare';
 import { Feedback } from './components/Feedback';
@@ -18,7 +17,7 @@ import { Status } from './components/Status';
 import { WhatsNew } from './components/WhatsNew';
 import { CollabJoin } from './components/CollabJoin';
 import { RecoveryKeyModal } from './components/RecoveryKeyModal';
-import { PinSetupModal } from './components/PinSetupModal';
+import { PinPage } from './components/PinPage';
 import { API_URL } from './config';
 import { generateRecoveryPhrase, generateSalt, deriveKey, wrapKey, unwrapKey } from './crypto';
 import { saveSlateKey, getSlateKey, deleteSlateKey } from './keyStore';
@@ -28,7 +27,7 @@ import { strings } from './strings';
 import pages from './pages.json';
 import { applyThemeVariables, themeExists, fetchAndMergePreferences, fetchPreferences, deviceDefaultTheme } from './themes';
 import { ensureUserKeypair, clearUserPrivateKey } from './userKeys';
-import { startDropRealtime, stopDropRealtime } from './dropRealtime';
+import { startDropRealtime, stopDropRealtime, onAccountEvent } from './dropRealtime';
 import { withViewTransition } from './viewTransition';
 import { reportNetworkFailure, reportNetworkSuccess } from './connectivity';
 import { relock, ensureLockRecovery, rewrapLockRecovery } from './slateLock';
@@ -37,6 +36,11 @@ import { filesFromDataTransfer, itemsFromFiles, importItems } from './importer';
 import { Ico, PenIcon, SlatesIcon, UserIcon } from './components/icons';
 import { useIcons } from './iconsPref';
 import { useToast } from './components/Toast';
+import { inShell, inMac, nativeHost } from './shell';
+import { fileTab, fileClose } from './macFile';
+import { useGlassUnder } from './macBackdrop';
+import { leftyMode } from './lefty';
+import { canNativeBar, canNativePill, canMacPill, setNativeBar, setNativeUpdates, setMacPillUpdates, setNativePillAction, hideNativePill, nativeNewSettled, restoreNativePill, startGoogleSignIn, macAlerts, useMacConfirm } from './shellMenu';
 
 // The Mac app's page, fetched only when someone opens /mac
 const MacPage = lazy(() => import('./components/MacPage'));
@@ -46,8 +50,29 @@ const MacPage = lazy(() => import('./components/MacPage'));
 // Per release: a device that dismissed the last card must not silence this one
 const WHATS_NEW_SEEN_KEY = `justtype-whats-new-seen-${strings.whatsNewModal.version}`;
 
+
+// In the app the writer eases in like the other pages, so trading places with
+// my slates glides both ways. The writer is heavy to mount, and a CSS entrance
+// would spend itself before the first paint, so it starts two frames in. The
+// web keeps its writer as it was.
+function ShellWriterEnter({ children }) {
+  const [entered, setEntered] = useState(false);
+  useEffect(() => {
+    let second;
+    const first = requestAnimationFrame(() => { second = requestAnimationFrame(() => setEntered(true)); });
+    return () => { cancelAnimationFrame(first); cancelAnimationFrame(second); };
+  }, []);
+  return <div className={`h-full writer-enter${entered ? ' writer-entered' : ''}`}>{children}</div>;
+}
+const WriterEnter = inShell ? ShellWriterEnter : ({ children }) => children;
+
 export default function App() {
-  const [view, setView] = useState('writer'); // 'writer' | 'slates' | 'account' | 'manage-subscription' | 'public' | 'notfound'
+  // Every view change tells the phone's dock first (dockAheadRef, below): the
+  // page's own effects only run once the next view has rendered, and the
+  // writer takes long enough to render that the dock would change late.
+  const dockAheadRef = useRef(null);
+  const [view, setViewState] = useState('writer');
+  const setView = (next) => { dockAheadRef.current?.(next); setViewState(next); }; // 'writer' | 'slates' | 'account' | 'manage-subscription' | 'public' | 'notfound'
 
   // The tab title follows the view. The server puts the same words in the
   // html on first load (server/seo.js); the public viewer names its slate.
@@ -55,6 +80,12 @@ export default function App() {
     if (view === 'public') return;
     const page = Object.values(pages.pages).find((entry) => entry.view === view);
     const name = page ? page.title : pages.views[view];
+    // A tab in the Mac app is named by what it holds, not by the app: the
+    // writer names its slate itself (Writer.jsx)
+    if (inMac) {
+      if (view !== 'writer') document.title = name ? `${name} | ${pages.brand}` : pages.brand;
+      return;
+    }
     document.title = name ? `${name} · ${pages.brand}` : pages.home.title;
   }, [view]);
   // Token state is now just a marker - actual auth is via HttpOnly cookie
@@ -135,7 +166,121 @@ export default function App() {
   const [showNotifications, setShowNotifications] = useState(false);
   const [notifications, setNotifications] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
+  // The iOS shell's keyboard: up or not (src/shell.js says)
+  const [keyboardUp, setKeyboardUp] = useState(false);
+  // The writer holds a new slate with words and no first save yet
+  const [unsavedDraft, setUnsavedDraft] = useState(false);
+  // The Mac's tab for a file opened with the app (macFile.js): the writer is
+  // on the file until a slate or a new one is put in it
+  const [fileDoc, setFileDoc] = useState(fileTab ? { handle: fileTab } : null);
+  const fileDocRef = useRef(fileDoc);
+  fileDocRef.current = fileDoc;
+  const lefty = leftyMode.use();
+  // The Mac app asks before it quits or hides its window: the writer's text
+  // goes to the device's queue first, and uploads from there
+  useEffect(() => {
+    if (!inMac) return undefined;
+    window.__jtFlush = () => Promise.resolve(writerRef.current?.saveBeforeNavigate?.());
+    return () => { delete window.__jtFlush; };
+  }, []);
+  // The Mac's menu bar runs the command palette's commands
+  // (mac/AppMenu.swift): the latest handler, so a command sees this render
+  const commandRef = useRef(null);
+  useEffect(() => {
+    if (!inMac) return undefined;
+    window.__jtMenu = (action, payload) => commandRef.current?.({ action, payload });
+    return () => { delete window.__jtMenu; };
+  }, []);
+  // A link to another slate was followed (slateLinks.js): opened here, or in
+  // a tab of its own (the Mac's, or the browser's; the phone has none)
+  const openLinkedRef = useRef(null);
+  useEffect(() => {
+    const on = (e) => openLinkedRef.current?.(e.detail);
+    window.addEventListener('jt:open-slate', on);
+    return () => window.removeEventListener('jt:open-slate', on);
+  }, []);
+  // "select slates" from the Mac's menu: my slates opens with select on
+  const [selectRequest, setSelectRequest] = useState(0);
+
+  useEffect(() => {
+    if (!inShell) return undefined;
+    const on = (e) => setKeyboardUp(e.detail.height > 0);
+    window.addEventListener('shell:keyboard', on);
+    return () => window.removeEventListener('shell:keyboard', on);
+  }, []);
+  // The phone's own bar at the bottom left (ShellBarPlugin): the header's
+  // words, or `done` while the keyboard is up; taps come back as shell:nav
+  const wordsFor = (view) => !canNativeBar ? null : keyboardUp
+    ? [{ id: 'done', label: strings.app.keyboardDone, active: true }]
+    // The feedback page's back takes the bar (its send takes the pill)
+    : view === 'feedback'
+      ? [{ id: 'back', label: strings.feedback.cancel, active: false }]
+    : view === 'whats-new'
+      ? [{ id: 'back', label: strings.whatsNew.back, active: false }]
+    : token
+      // my slates sits next to the pill; lefty mirrors the pair
+      ? [
+        { id: 'account', label: strings.app.tabs.account, active: view === 'account' },
+        { id: 'toggle', label: view === 'writer' || view === 'shared' ? strings.app.tabs.slates : strings.app.tabs.writer, active: false },
+      ][lefty === 'on' ? 'reverse' : 'slice']()
+      : [{ id: 'login', label: strings.app.tabs.login, active: false }];
+  const barWords = wordsFor(view);
+  // A new slate's first save: its own pill beside done, on the inner side
+  // (after it, saves are automatic and my slates takes its place)
+  const companionFor = (view) => (!keyboardUp || view !== 'writer' || !token ? null
+    : unsavedDraft ? { id: 'save', label: strings.writer.buttons.save }
+    : { id: 'toggle', label: strings.app.tabs.slates });
+  const barCompanion = companionFor(view);
+  const barKey = barWords ? JSON.stringify([barWords, barCompanion]) : '';
+  useEffect(() => { if (barWords) setNativeBar(barWords, lefty === 'on', barCompanion); }, [barKey, lefty]);
+  // The list has no writing menu: its `+ new slate` takes the pill's place.
+  // The feedback page keeps its own send there (Feedback.jsx).
+  useEffect(() => {
+    if (view === 'feedback') return;
+    setNativePillAction(view === 'slates' ? { id: 'new', label: strings.slates.newSlate } : {});
+    // What's new has nothing for the pill to do: only back, in the bar
+    if (view === 'whats-new') hideNativePill();
+  }, [view]);
+  // The same, sent the moment the view is set; the effects above repeat it
+  // once the page has rendered, which the phone takes as no change
+  dockAheadRef.current = (next) => {
+    if (next === view) return;
+    const words = wordsFor(next);
+    if (words) setNativeBar(words, lefty === 'on', companionFor(next));
+    if (next === 'feedback') return;
+    setNativePillAction(next === 'slates' ? { id: 'new', label: strings.slates.newSlate } : {});
+    if (next === 'whats-new') hideNativePill();
+    // The writing menu takes the pill back straight away, as it last was
+    if (next === 'writer' || next === 'shared') restoreNativePill();
+  };
+  const navRef = useRef(null);
+  navRef.current = (id) => {
+    if (id === 'done') document.activeElement?.blur?.();
+    // From beside done too: the keyboard goes with the writer
+    else if (id === 'toggle') { document.activeElement?.blur?.(); handleToggleView(); }
+    else if (id === 'account') handleAccountToggle();
+    else if (id === 'login') setShowAuthModal(true);
+    else if (id === 'new') handleNewSlate().finally(nativeNewSettled);
+    // The same save as the writing menu's
+    else if (id === 'save') window.dispatchEvent(new CustomEvent('shell:pick', { detail: { id: 'save' } }));
+    else if (id === 'back') { window.history.pushState({}, '', '/'); window.dispatchEvent(new PopStateEvent('popstate')); }
+    else if (id === 'updates') markNotificationsRead();
+    else if (id.startsWith('update:')) {
+      const n = notifications.find(x => String(x.id) === id.slice(7));
+      if (n) openNotificationLink(n.link);
+    }
+  };
+  useEffect(() => {
+    // The Mac's pill panel sends its updates tray here too
+    if (!canNativeBar && !canMacPill) return undefined;
+    const on = (e) => { const id = e.detail?.id ?? e.id; if (id) navRef.current(id); };
+    window.addEventListener('shell:nav', on);
+    return () => window.removeEventListener('shell:nav', on);
+  }, []);
   const notificationRef = useRef(null);
+  const notificationPanelRef = useRef(null);
+  // On the Mac the list stands on the system's glass (macBackdrop.js)
+  useGlassUnder(showNotifications, notificationPanelRef, () => setShowNotifications(false));
 
   // Initialize theme on mount - this ensures CSS variables are set for all pages
   // including special pages like /verify, /status, /cli that don't render Writer
@@ -152,14 +297,19 @@ export default function App() {
   // and a device that dismissed it before the account could remember tells
   // the account instead of asking again. Signed-in only, writer view only
   // (so it never lands on top of /join, /verify or an auth flow).
-  const markWhatsNewSeen = () => {
+  // The account is told once: after that (or once it has said it knows)
+  // this device keeps a note per account and sends nothing more
+  const whatsNewToldKey = (id) => `${WHATS_NEW_SEEN_KEY}-told-${id}`;
+  const noteWhatsNewTold = (id) => { try { localStorage.setItem(whatsNewToldKey(id), '1'); } catch (e) { /* ignore */ } };
+  const markWhatsNewSeen = (id = userId) => {
     try { localStorage.setItem(WHATS_NEW_SEEN_KEY, '1'); } catch (e) { /* ignore */ }
+    try { if (id && localStorage.getItem(whatsNewToldKey(id))) return; } catch (e) { /* ignore */ }
     fetch(`${API_URL}/preferences`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
       body: JSON.stringify({ whatsNewSeen: strings.whatsNewModal.version }),
-    }).catch(() => {});
+    }).then((r) => { if (r.ok && id) noteWhatsNewTold(id); }).catch(() => {});
   };
 
   useEffect(() => {
@@ -175,6 +325,7 @@ export default function App() {
         if (cancelled) return;
         if (prefs && prefs.whatsNewSeen === strings.whatsNewModal.version) {
           try { localStorage.setItem(WHATS_NEW_SEEN_KEY, '1'); } catch (e) { /* ignore */ }
+          if (userId) noteWhatsNewTold(userId);
           return;
         }
         if (!prefs) return; // could not ask: never nag on a guess
@@ -348,8 +499,14 @@ export default function App() {
     window.location.href = `/oauth/continue?gate=${encodeURIComponent(oauthGate)}`;
   }, [oauthGate, token, pendingRecoveryPhrase, showPinSetup]);
 
-  // Fetch notifications when authenticated
+  // Fetch notifications when authenticated: once when the session is known,
+  // again when the account's event stream says one arrived, when the tab
+  // comes back after a minute or more, and every five minutes while it is
+  // in view (the stream is not open in the app, nor before the account's
+  // key is on this device)
+  const notificationsFetchedAtRef = useRef(0);
   const fetchNotifications = async () => {
+    notificationsFetchedAtRef.current = Date.now();
     try {
       const response = await fetch(`${API_URL}/notifications`, {
         credentials: 'include'
@@ -367,8 +524,17 @@ export default function App() {
   useEffect(() => {
     if (token && token !== 'checking') {
       fetchNotifications();
-      const interval = window.setInterval(fetchNotifications, 30 * 1000);
-      return () => window.clearInterval(interval);
+      const offEvents = onAccountEvent((e) => { if (e.type === 'notifications') fetchNotifications(); });
+      const onVisible = () => {
+        if (document.visibilityState === 'visible' && Date.now() - notificationsFetchedAtRef.current > 60 * 1000) fetchNotifications();
+      };
+      document.addEventListener('visibilitychange', onVisible);
+      const interval = window.setInterval(() => { if (document.visibilityState === 'visible') fetchNotifications(); }, 5 * 60 * 1000);
+      return () => {
+        offEvents();
+        document.removeEventListener('visibilitychange', onVisible);
+        window.clearInterval(interval);
+      };
     }
   }, [token]);
 
@@ -385,22 +551,55 @@ export default function App() {
     }
   }, [showNotifications]);
 
-  // Mark all as read when opening notifications
-  const handleOpenNotifications = async () => {
+  // Opening the list marks everything in it read: one request for all of
+  // them (200 at most each), one per notification where the server is older
+  const markNotificationsRead = async () => {
+    const unread = notifications.filter(n => !n.is_read);
+    if (!unread.length) return;
+    const one = (n) => fetch(`${API_URL}/notifications/${n.id}/read`, { method: 'POST', credentials: 'include' });
+    for (let i = 0; i < unread.length; i += 200) {
+      const batch = unread.slice(i, i + 200);
+      const res = await fetch(`${API_URL}/notifications/read`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ ids: batch.map(n => n.id) }),
+      });
+      if (res.status === 404) await Promise.all(batch.map(one));
+    }
+    setNotifications(prev => prev.map(n => ({ ...n, is_read: 1 })));
+    setUnreadCount(0);
+  };
+
+  const handleOpenNotifications = () => {
     setShowNotifications(!showNotifications);
-    if (!showNotifications && unreadCount > 0) {
-      // Mark all unread as read
-      const unread = notifications.filter(n => !n.is_read);
-      await Promise.all(unread.map(n =>
-        fetch(`${API_URL}/notifications/${n.id}/read`, {
-          method: 'POST',
-          credentials: 'include'
-        })
-      ));
-      setNotifications(prev => prev.map(n => ({ ...n, is_read: 1 })));
-      setUnreadCount(0);
+    if (!showNotifications) markNotificationsRead();
+  };
+
+  const openNotificationLink = (link) => {
+    if (!link) return;
+    if (link.startsWith('/')) {
+      window.history.pushState({}, '', link);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    } else {
+      window.open(link, '_blank');
     }
   };
+
+  // The pill's tray keeps its own copy of the list, so it opens at once
+  // (the phone's, and the Mac's panel in a narrow window)
+  useEffect(() => {
+    if (!canNativePill && !canMacPill) return;
+    (canNativePill ? setNativeUpdates : setMacPillUpdates)({
+      title: token ? strings.notifications.title : '',
+      empty: strings.notifications.empty,
+      unread: unreadCount > 0,
+      items: notifications.map(n => ({
+        id: n.id, title: n.title, message: n.message, link: n.link || '',
+        date: new Date(n.created_at).toLocaleDateString(),
+      })),
+    });
+  }, [notifications, unreadCount, token]);
 
   // Check if viewing public slate or admin console or specific slate
   useEffect(() => {
@@ -432,7 +631,12 @@ export default function App() {
         const slateId = path.split('/slate/')[1];
         if (slateId && token) {
           // Slates created offline carry a local id until they sync
-          setCurrentSlate({ slate_number: slateId.startsWith('local-') ? slateId : parseInt(slateId) });
+          const n = slateId.startsWith('local-') ? slateId : parseInt(slateId);
+          // A file's tab takes the slate in place of its file
+          if (fileDocRef.current) leaveFile();
+          // The same slate again (this runs again when the session check
+          // comes back) keeps its object, so the writer does not load it twice
+          setCurrentSlate((prev) => (prev && prev.slate_number === n ? prev : { slate_number: n }));
           setView('writer');
         }
       } else if (path === '/slates') {
@@ -467,10 +671,6 @@ export default function App() {
         }
       } else if (path === '/manage-subscription') {
         setView('manage-subscription');
-      } else if (path === '/pair') {
-        setView('cli-pair');
-      } else if (path === '/cli') {
-        setView('cli-info');
       } else if (path === '/authorize/share') {
         setView('authorize-share');
       } else if (path === '/login') {
@@ -519,7 +719,7 @@ export default function App() {
   useEffect(() => {
     if (view === 'writer') {
       // Restore blank slate content
-      if (!currentSlate && blankSlateContentRef.current && writerRef.current) {
+      if (!currentSlate && !fileDocRef.current && blankSlateContentRef.current && writerRef.current) {
         setTimeout(() => {
           if (writerRef.current && blankSlateContentRef.current) {
             writerRef.current.setContent(blankSlateContentRef.current);
@@ -604,23 +804,10 @@ export default function App() {
       // Clean URL first
       window.history.replaceState({}, '', '/');
 
-      // In test mode, trigger upgrade via test endpoint
-      const tier = localStorage.getItem('justtype-pending-tier');
-
-      if (tier && token) {
-        fetch(`${API_URL}/stripe/test-upgrade`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify({ tier })
-        }).then(response => {
-          return response.json();
-        }).then(data => {
-          localStorage.removeItem('justtype-pending-tier');
-          // Refresh user data to get updated storage info
-          fetchUserData();
-        }).catch(err => console.error('Test upgrade failed:', err));
-      }
+      // The payment's webhook upgrades the account; the writer asks for the
+      // plan again once it is back (see its supporter tier). The tier a
+      // checkout once left here for a test upgrade is no longer used.
+      localStorage.removeItem('justtype-pending-tier');
     } else if (payment === 'cancelled') {
       // Just clean URL, no modal needed
       localStorage.removeItem('justtype-pending-tier');
@@ -748,7 +935,7 @@ export default function App() {
       // A fresh signup has no "before" to compare against, so the v4
       // announcement would be meaningless noise on their very first slate.
       if (authData.isNewUser) {
-        markWhatsNewSeen();
+        markWhatsNewSeen(authData.user.id);
       }
       setPendingRecoveryPhrase(authData.recoveryPhrase);
     } else {
@@ -820,8 +1007,16 @@ export default function App() {
     setView('writer');
     window.history.pushState({}, '', '/');
   };
+  const logoutTexts = strings.account.sessions.logoutConfirm;
+  useMacConfirm(showLogoutConfirm, () => setShowLogoutConfirm(false), {
+    title: logoutTexts.title,
+    message: authProvider === 'google' || authProvider === 'both' ? `${logoutTexts.message} ${logoutTexts.pinWarning}` : logoutTexts.message,
+    confirm: logoutTexts.confirm,
+    cancel: logoutTexts.cancel,
+  }, handleLogout);
 
   const handleSelectSlate = async (slate) => {
+    await leaveFile();
     // Check if current slate needs republish
     if (writerRef.current && writerRef.current.needsRepublish()) {
       setPendingNavigation({ type: 'selectSlate', data: slate });
@@ -846,16 +1041,36 @@ export default function App() {
       handleNewSlate();
       return;
     }
-    await handleNewSlate();
-    setTimeout(() => writerRef.current?.setContent?.(text), 0);
+    await handleNewSlate({ after: () => setTimeout(() => writerRef.current?.setContent?.(text), 0) });
   };
 
-  const handleNewSlate = async () => {
+  // A new slate over one that is not saved yet and holds words: asked first
+  // (save it, discard it, or keep writing). `after` runs once the new slate
+  // is there, whichever way it got there.
+  const [newSlateAsk, setNewSlateAsk] = useState(null);
+  // Off the file: its words go into it first, then the app lets it go and
+  // the tab is an ordinary one. True when there was a file.
+  const leaveFile = async () => {
+    const f = fileDocRef.current;
+    if (!f) return false;
+    await writerRef.current?.saveBeforeNavigate?.();
+    writerRef.current?.letFileGo?.();
+    fileClose(f.handle);
+    fileDocRef.current = null;
+    setFileDoc(null);
+    return true;
+  };
+  const handleNewSlate = async ({ asked = false, after = null } = {}) => {
+    const leftFile = await leaveFile();
     // Check if current slate needs republish
     if (writerRef.current && writerRef.current.needsRepublish()) {
       setPendingNavigation({ type: 'newSlate' });
       setShowRepublishModal(true);
-      return;
+      return false;
+    }
+    if (asked !== true && !leftFile && view === 'writer' && !currentSlate && writerRef.current?.getContent?.()?.trim()) {
+      setNewSlateAsk({ after: typeof after === 'function' ? after : null });
+      return false;
     }
 
     // Save current slate if there are unsaved changes
@@ -875,7 +1090,34 @@ export default function App() {
     setLoginNudgeDismissed(false);
     setView('writer');
     window.history.pushState({}, '', '/');
+    if (typeof after === 'function') after();
+    return true;
   };
+  const answerNewSlate = async (choice) => {
+    const ask = newSlateAsk;
+    setNewSlateAsk(null);
+    if (!ask || choice === 'keep') return;
+    if (choice === 'save') {
+      try { await writerRef.current?.saveSlate?.(); } catch { return; }
+    }
+    await handleNewSlate({ asked: true, after: ask.after });
+  };
+  useEffect(() => {
+    if (!newSlateAsk || !inMac) return undefined;
+    let live = true;
+    const t = strings.newSlateAsk;
+    nativeHost.nativePromise('ShellAlert', 'confirm', token
+      ? { title: t.title, message: t.message, confirm: t.save, cancel: t.keep, other: t.discard }
+      : { title: t.titleOut, message: t.messageOut, confirm: t.discard, cancel: t.keep, danger: true })
+      .catch(() => null)
+      .then((answer) => {
+        if (!live) return;
+        if (answer?.confirmed) answerNewSlate(token ? 'save' : 'discard');
+        else if (answer?.other) answerNewSlate('discard');
+        else answerNewSlate('keep');
+      });
+    return () => { live = false; };
+  }, [newSlateAsk]);
 
   const handleToggleView = async () => {
     // Check if current slate needs republish
@@ -895,7 +1137,7 @@ export default function App() {
       // Only save if there's a currentSlate (existing slate)
       // Don't save blank slates - just preserve content locally
       if (writerRef.current) {
-        if (currentSlate) {
+        if (currentSlate || fileDocRef.current) {
           await writerRef.current.saveBeforeNavigate();
         } else {
           // Preserve blank slate content without saving to server
@@ -955,7 +1197,7 @@ export default function App() {
         window.history.pushState({}, '', '/');
       } else if (type === 'toggleView') {
         if (writerRef.current) {
-          if (currentSlate) {
+          if (currentSlate || fileDocRef.current) {
             await writerRef.current.saveBeforeNavigate();
           } else {
             const content = writerRef.current.getContent();
@@ -994,11 +1236,10 @@ export default function App() {
           writerRef.current?.requestCaretEnd?.();
           await handleSelectSlate(found);
         } else {
-          await handleNewSlate();
-          setTimeout(() => {
+          await handleNewSlate({ after: () => setTimeout(() => {
             writerRef.current?.setPendingTags?.([DAILY_TAG]);
             writerRef.current?.setContent?.(`${todayLine()}\n\n`);
-          }, 0);
+          }, 0) });
         }
         break;
       }
@@ -1007,13 +1248,78 @@ export default function App() {
         handleNewSlate();
         break;
 
+      case 'GLASS_SETTINGS':
+        if (inMac) nativeHost.nativePromise('ShellGlass', 'tuning', {}).catch(() => {});
+        break;
+
+      case 'NEW_TAB':
+        if (inMac) window.open('/', '_blank');
+        break;
+
+      case 'NAVIGATE_WHATS_NEW':
+        if (view === 'writer') lastSlateRef.current = currentSlate;
+        setView('whats-new');
+        window.history.pushState({}, '', '/whats-new');
+        break;
+
+      case 'NAVIGATE_FEEDBACK':
+        if (view === 'writer') lastSlateRef.current = currentSlate;
+        setView('feedback');
+        window.history.pushState({}, '', '/feedback');
+        break;
+
+      // Quick capture on the Mac (a shortcut from any app, or text another
+      // app sends): the writer with the caret in a blank slate, the text in
+      // it. A new slate that already holds unsaved words is never wiped:
+      // it is where the writing goes, the text after it.
+      case 'QUICK_SLATE': {
+        const text = cmd.payload || '';
+        const draft = view === 'writer' && !currentSlate && !fileDocRef.current ? (writerRef.current?.getContent?.() ?? '') : null;
+        if (draft === null) {
+          await handleNewSlate({ after: text ? () => setTimeout(() => writerRef.current?.setContent?.(text), 0) : null });
+        } else if (text) {
+          writerRef.current?.setContent?.(draft.trim() ? `${draft.replace(/\s+$/, '')}\n\n${text}` : text);
+        }
+        setTimeout(() => writerRef.current?.focusEnd?.(), 50);
+        break;
+      }
+
+      // The file this tab has open changed on disk: another app wrote it,
+      // moved it, or it went (mac/Sources/Justtype/Files.swift)
+      case 'FILE_CHANGED': {
+        let change = null;
+        try { change = JSON.parse(cmd.payload || 'null'); } catch { change = null; }
+        if (change && fileDocRef.current) writerRef.current?.fileChanged?.(change);
+        break;
+      }
+
       case 'NAVIGATE_SLATES':
         if (view === 'writer') {
           lastSlateRef.current = currentSlate;
+          if (fileDocRef.current) await writerRef.current?.saveBeforeNavigate?.();
         }
         setView('slates');
         setZenMode(false);
         window.history.pushState({}, '', '/slates');
+        break;
+
+      case 'EXPORT_MENU':
+        writerRef.current?.openExportMenu?.();
+        break;
+
+      case 'PALETTE':
+        setShowCommandPalette(true);
+        break;
+
+      case 'SELECT_SLATES':
+        if (view === 'writer') {
+          lastSlateRef.current = currentSlate;
+          if (fileDocRef.current) await writerRef.current?.saveBeforeNavigate?.();
+        }
+        setView('slates');
+        setZenMode(false);
+        window.history.pushState({}, '', '/slates');
+        setSelectRequest(n => n + 1);
         break;
 
       case 'NAVIGATE_ACCOUNT':
@@ -1083,6 +1389,12 @@ export default function App() {
         console.log('Unknown command action:', cmd.action);
     }
   };
+  commandRef.current = handleCommandExecute;
+  openLinkedRef.current = ({ n, tab }) => {
+    if (tab && !inShell) { window.open(`/slate/${n}`, '_blank'); return; }
+    if (currentSlate?.slate_number === n) return;
+    handleSelectSlate({ slate_number: n });
+  };
 
   // Public viewer
   if (view === 'public') {
@@ -1093,40 +1405,6 @@ export default function App() {
   // 404 Not Found
   if (view === 'notfound') {
     return <NotFound />;
-  }
-
-  // CLI Pair
-  if (view === 'cli-pair') {
-    return (
-      <div className="h-screen bg-[var(--theme-bg)] text-[var(--theme-text-muted)] font-mono selection:bg-[var(--theme-border)] selection:text-white flex flex-col overflow-hidden">
-        <style>{`
-          @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:ital,wght@0,300;0,400;0,500;1,300;1,400;1,500&display=swap');
-          html, body, #root {
-            height: 100%;
-            overflow: hidden;
-          }
-          body {
-            font-family: 'IBM Plex Mono', monospace;
-            background-color: #111111;
-            margin: 0;
-            padding: 0;
-          }
-        `}</style>
-
-        <CliPair token={token} username={username} onLogin={() => setShowAuthModal(true)} />
-        {showAuthModal && (
-          <AuthModal
-            onClose={() => setShowAuthModal(false)}
-            onAuth={handleAuth}
-          />
-        )}
-      </div>
-    );
-  }
-
-  // CLI Info
-  if (view === 'cli-info') {
-    return <Cli />;
   }
 
   // Consent-time share-all wrapping handoff (from /oauth/authorize/decide)
@@ -1184,9 +1462,90 @@ export default function App() {
     );
   }
 
+  // Account: open it, or from it go back to the writer
+  const handleAccountToggle = async () => {
+    // Toggle: if already on account, go back to writer
+    if (view === 'account') {
+      if (lastSlateRef.current) {
+        setCurrentSlate(lastSlateRef.current);
+        window.history.pushState({}, '', `/slate/${lastSlateRef.current.slate_number}`);
+      } else {
+        window.history.pushState({}, '', '/');
+      }
+      setView('writer');
+      return;
+    }
+
+    // Save scroll position before switching
+    if (view === 'writer') {
+      const textarea = document.querySelector('textarea');
+      if (textarea) {
+        writerScrollRef.current = textarea.scrollTop;
+      }
+    }
+
+    if (writerRef.current) {
+      if (currentSlate || fileDocRef.current) {
+        await writerRef.current.saveBeforeNavigate();
+      } else {
+        // Preserve blank slate content
+        const content = writerRef.current.getContent();
+        if (content) {
+          blankSlateContentRef.current = content;
+        }
+      }
+    }
+
+    // Remember current slate for returning
+    if (view === 'writer') {
+      lastSlateRef.current = currentSlate;
+    }
+
+    setView('account');
+    setZenMode(false);
+    window.history.pushState({}, '', '/account');
+  };
+
+  // The words that move between the views: writer/slates (one word that
+  // flips) and account, or login. The header carries them in a browser; in
+  // the iOS shell the header steps aside and they sit in the bar at the
+  // bottom, so both render this one piece.
+  const navWords = (
+    <>
+      {/* Toggle button for writer/slates */}
+      <button
+        onClick={handleToggleView}
+        className={`relative h-5 w-[calc(9ch+0.5rem)] ${icons === 'on' ? 'md:w-28' : 'md:w-24'} overflow-hidden hover:text-white transition-colors flex-shrink-0`}
+      >
+        <div
+          className={`absolute inset-0 flex flex-col transition-transform duration-150 ease-out ${
+            view === 'writer' || view === 'shared' ? '-translate-y-5' : 'translate-y-0'
+          }`}
+        >
+          <span className="h-5 flex items-center justify-center gap-1.5 whitespace-nowrap px-1 leading-5"><Ico of={PenIcon} className="w-3.5 h-3.5 hidden md:block" />{strings.app.tabs.writer}</span>
+          <span className="h-5 flex items-center justify-center gap-1.5 whitespace-nowrap px-1 leading-5"><Ico of={SlatesIcon} className="w-3.5 h-3.5 hidden md:block" />{strings.app.tabs.slates}</span>
+        </div>
+      </button>
+      <button
+        onClick={handleAccountToggle}
+        className={`hover:text-white transition-colors ${view === 'account' ? 'text-white' : ''}`}
+      >
+        <Ico of={UserIcon} className="w-3.5 h-3.5 hidden md:inline-block mr-1.5 align-[-2px]" />{strings.app.tabs.account}
+      </button>
+    </>
+  );
+  const loginWord = (
+    <button
+      onClick={() => setShowAuthModal(true)}
+      className="hover:text-white transition-colors duration-200"
+    >
+      {strings.app.tabs.login}
+    </button>
+  );
+
   return (
     <div
-      className="h-screen bg-[var(--theme-bg)] text-[var(--theme-text-muted)] font-mono selection:bg-[var(--theme-border)] selection:text-white flex flex-col overflow-hidden"
+      className="app-root h-screen bg-[var(--theme-bg)] text-[var(--theme-text-muted)] font-mono selection:bg-[var(--theme-border)] selection:text-white flex flex-col overflow-hidden"
       onDragEnter={onDragEnter} onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}
     >
       <input ref={importInputRef} type="file" multiple accept=".txt,.md,.markdown,.text,.zip,text/plain,text/markdown,application/zip" className="hidden" onChange={(e) => { runImport([...e.target.files]); e.target.value = ''; }} />
@@ -1253,7 +1612,7 @@ export default function App() {
       `}</style>
 
       {/* HEADER */}
-      <header className={`p-4 md:p-8 flex justify-between items-center border-b border-[var(--theme-border-light)] transition-opacity duration-500 ${zenMode ? 'opacity-0 hover:opacity-100' : 'opacity-100'}`}>
+      <header className={`app-header p-4 md:p-8 flex justify-between items-center border-b border-[var(--theme-border-light)] transition-opacity duration-500 ${zenMode ? 'opacity-0 hover:opacity-100' : 'opacity-100'}`}>
         <div className="flex items-center select-none">
           <button type="button" onClick={handleNewSlate} className="text-lg md:text-xl font-medium text-[var(--theme-text-muted)] hover:text-white transition-colors">
             {strings.app.logo}
@@ -1277,7 +1636,7 @@ export default function App() {
                   )}
                 </button>
                 {showNotifications && (
-                  <div className="absolute top-full right-0 mt-2 w-80 bg-[var(--theme-bg-secondary)] border border-[var(--theme-border)] rounded shadow-2xl z-50 animate-modal-content">
+                  <div ref={notificationPanelRef} className={`absolute top-full right-0 mt-2 w-80 bg-[var(--theme-bg-secondary)] border border-[var(--theme-border)] notice-panel rounded overflow-hidden shadow-2xl z-50 animate-modal-content`}>
                     <div className="p-3 border-b border-[var(--theme-border)]">
                       <span className="text-sm text-white">{strings.notifications.title}</span>
                     </div>
@@ -1288,15 +1647,10 @@ export default function App() {
                         notifications.map(n => (
                           <div
                             key={n.id}
-                            className={`p-3 border-b border-[var(--theme-border-light)] last:border-b-0 hover:bg-[var(--theme-bg-tertiary)] transition-colors ${n.link ? 'cursor-pointer' : ''}`}
+                            className={`notice-row p-3 border-b border-[var(--theme-border-light)] last:border-b-0 hover:bg-[var(--theme-bg-tertiary)] transition-colors ${n.link ? 'cursor-pointer' : ''}`}
                             onClick={() => {
                               if (n.link) {
-                                if (n.link.startsWith('/')) {
-                                  window.history.pushState({}, '', n.link);
-                                  window.dispatchEvent(new PopStateEvent('popstate'));
-                                } else {
-                                  window.open(n.link, '_blank');
-                                }
+                                openNotificationLink(n.link);
                                 setShowNotifications(false);
                               }
                             }}
@@ -1316,67 +1670,7 @@ export default function App() {
               </div>
               <span className="text-[var(--theme-text-muted)] hidden sm:inline">{strings.app.welcome(username)}</span>
               <span className="text-[var(--theme-border)] hidden sm:inline">|</span>
-              {/* Toggle button for writer/slates */}
-              <button
-                onClick={handleToggleView}
-                className={`relative h-5 w-[68px] ${icons === 'on' ? 'md:w-28' : 'md:w-24'} overflow-hidden hover:text-white transition-colors flex-shrink-0`}
-              >
-                <div
-                  className={`absolute inset-0 flex flex-col transition-transform duration-150 ease-out ${
-                    view === 'writer' || view === 'shared' ? '-translate-y-5' : 'translate-y-0'
-                  }`}
-                >
-                  <span className="h-5 flex items-center justify-center gap-1.5 whitespace-nowrap px-1 leading-5"><Ico of={PenIcon} className="w-3.5 h-3.5 hidden md:block" />{strings.app.tabs.writer}</span>
-                  <span className="h-5 flex items-center justify-center gap-1.5 whitespace-nowrap px-1 leading-5"><Ico of={SlatesIcon} className="w-3.5 h-3.5 hidden md:block" />{strings.app.tabs.slates}</span>
-                </div>
-              </button>
-              <button
-                onClick={async () => {
-                  // Toggle: if already on account, go back to writer
-                  if (view === 'account') {
-                    if (lastSlateRef.current) {
-                      setCurrentSlate(lastSlateRef.current);
-                      window.history.pushState({}, '', `/slate/${lastSlateRef.current.slate_number}`);
-                    } else {
-                      window.history.pushState({}, '', '/');
-                    }
-                    setView('writer');
-                    return;
-                  }
-
-                  // Save scroll position before switching
-                  if (view === 'writer') {
-                    const textarea = document.querySelector('textarea');
-                    if (textarea) {
-                      writerScrollRef.current = textarea.scrollTop;
-                    }
-                  }
-
-                  if (writerRef.current) {
-                    if (currentSlate) {
-                      await writerRef.current.saveBeforeNavigate();
-                    } else {
-                      // Preserve blank slate content
-                      const content = writerRef.current.getContent();
-                      if (content) {
-                        blankSlateContentRef.current = content;
-                      }
-                    }
-                  }
-
-                  // Remember current slate for returning
-                  if (view === 'writer') {
-                    lastSlateRef.current = currentSlate;
-                  }
-
-                  setView('account');
-                  setZenMode(false);
-                  window.history.pushState({}, '', '/account');
-                }}
-                className={`hover:text-white transition-colors ${view === 'account' ? 'text-white' : ''}`}
-              >
-                <Ico of={UserIcon} className="w-3.5 h-3.5 hidden md:inline-block mr-1.5 align-[-2px]" />{strings.app.tabs.account}
-              </button>
+              {navWords}
             </>
           ) : (
             <div className="flex items-center gap-3 md:gap-4">
@@ -1395,20 +1689,29 @@ export default function App() {
                   {strings.nudges.loginHeader}
                 </span>
               )}
-              <button
-                onClick={() => setShowAuthModal(true)}
-                className="hover:text-white transition-colors duration-200"
-              >
-                {strings.app.tabs.login}
-              </button>
+              {loginWord}
             </div>
           )}
         </div>
       </header>
 
+      {/* In the iOS shell the header's words live down here, at the thumb,
+          in the same capsule as the writer's pill; the pill sits to its right */}
+      {inShell && (
+        <div className="shell-bar fixed left-4 z-40 flex items-center gap-4 h-11 px-4 rounded-full bg-[var(--theme-bg-secondary)]/90 backdrop-blur border border-[var(--theme-border)] text-sm text-[var(--theme-text-muted)] shadow-lg">
+          {/* While the keyboard is up the capsule is the way to put it away */}
+          {keyboardUp ? (
+            <button onClick={() => document.activeElement?.blur?.()} className="hover:text-white transition-colors">
+              {strings.app.keyboardDone}
+            </button>
+          ) : (token ? navWords : loginWord)}
+        </div>
+      )}
+
       {/* MAIN CONTENT */}
-      <main className="flex-grow overflow-hidden">
+      <main className="app-main flex-grow overflow-hidden">
         {view === 'writer' && (
+          <WriterEnter>
           <Writer
             ref={writerRef}
             token={token}
@@ -1419,7 +1722,10 @@ export default function App() {
             onZenModeChange={setZenMode}
             onOpenAuthModal={() => setShowAuthModal(true)}
             onOpenAsNewSlate={handleOpenAsNewSlate}
+            onUnsavedDraft={setUnsavedDraft}
+            fileDoc={fileDoc}
           />
+          </WriterEnter>
         )}
         {view === 'slates' && (
           <div className="h-full animate-slide-down">
@@ -1430,6 +1736,7 @@ export default function App() {
               onSelectSlate={handleSelectSlate}
               onNewSlate={handleNewSlate}
               onImport={() => importInputRef.current?.click()}
+              selectRequest={selectRequest}
               // The slate open in the writer went to the trash: the writer
               // is a blank page when we come back to it
               onTrashed={(n) => {
@@ -1450,6 +1757,7 @@ export default function App() {
           </div>
         )}
         {view === 'shared' && sharedSlateId && (
+          <WriterEnter>
           <Writer
             key={`shared-${sharedSlateId}`}
             token={token}
@@ -1462,6 +1770,7 @@ export default function App() {
             sharedSlateId={sharedSlateId}
             onOpenAsNewSlate={handleOpenAsNewSlate}
           />
+          </WriterEnter>
         )}
         {view === 'account' && (
           <div className="h-full animate-slide-down">
@@ -1522,6 +1831,29 @@ export default function App() {
       )}
 
       {/* REPUBLISH WARNING MODAL */}
+      {/* A new slate over unsaved words (the Mac asks with its own sheet) */}
+      {newSlateAsk && !inMac && (
+        <div className="fixed inset-0 bg-black/30 backdrop-blur-md animate-modal-overlay flex items-center justify-center z-50 p-4">
+          <div className="bg-[var(--theme-bg-secondary)] border border-[var(--theme-border)] rounded animate-modal-content p-6 md:p-8 max-w-md w-full">
+            <h2 className="text-lg md:text-xl text-white mb-4">{token ? strings.newSlateAsk.title : strings.newSlateAsk.titleOut}</h2>
+            <p className="text-sm text-[var(--theme-text-dim)] mb-6">{token ? strings.newSlateAsk.message : strings.newSlateAsk.messageOut}</p>
+            <div className="flex gap-3">
+              {token && (
+                <button onClick={() => answerNewSlate('save')} className="flex-1 bg-[var(--theme-bg-tertiary)] text-white px-6 py-3 rounded hover:bg-[var(--theme-border)] transition-colors text-sm">
+                  {strings.newSlateAsk.save}
+                </button>
+              )}
+              <button onClick={() => answerNewSlate('discard')} className="flex-1 border border-[var(--theme-border)] text-[var(--theme-red)] px-6 py-3 rounded hover:bg-[var(--theme-bg-tertiary)] transition-colors text-sm">
+                {strings.newSlateAsk.discard}
+              </button>
+              <button onClick={() => answerNewSlate('keep')} className="flex-1 border border-[var(--theme-border)] text-white px-6 py-3 rounded hover:bg-[var(--theme-bg-tertiary)] transition-colors text-sm">
+                {strings.newSlateAsk.keep}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {showRepublishModal && (
         <div className="fixed inset-0 bg-black/30 backdrop-blur-md animate-modal-overlay flex items-center justify-center z-50 p-4">
           <div className="bg-[var(--theme-bg-secondary)] border border-[var(--theme-border)] rounded animate-modal-content p-6 md:p-8 max-w-md w-full">
@@ -1668,7 +2000,7 @@ export default function App() {
       )}
 
       {/* Logout Confirmation Modal */}
-      {showLogoutConfirm && (
+      {showLogoutConfirm && !macAlerts && (
         <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-[60] flex items-center justify-center p-4 animate-[modalOverlayIn_0.15s_ease-out]" onClick={() => withViewTransition(() => setShowLogoutConfirm(false))}>
           <div className="bg-[var(--theme-bg-secondary)] border border-[var(--theme-border)] rounded animate-modal-content p-6 max-w-sm w-full animate-[modalContentIn_0.15s_ease-out]" onClick={e => e.stopPropagation()}>
             <h2 className="text-lg text-white mb-2">{strings.account.sessions.logoutConfirm.title}</h2>
@@ -1719,7 +2051,7 @@ export default function App() {
             <p className="text-sm text-[var(--theme-text-muted)] mb-6">{strings.pin.googleReauth.message}</p>
             <div className="flex gap-3">
               <button
-                onClick={() => { window.location.href = '/auth/google'; }}
+                onClick={startGoogleSignIn}
                 className="flex-1 bg-white text-black py-2 md:py-3 rounded hover:bg-[#e5e5e5] transition-all text-sm font-medium"
               >
                 {strings.pin.googleReauth.button}
@@ -1735,11 +2067,11 @@ export default function App() {
         </div>
       )}
 
-      {/* PIN Setup/Unlock Modal for Google users */}
+      {/* PIN setup for Google users (a page of its own: PinPage) */}
       {showPinSetup && pendingMigrationKey && (
-        <PinSetupModal
+        <PinPage
           isSetup={true}
-          onSubmit={async (pin) => {
+          onSubmit={async (pin, { settle } = {}) => {
             const encryptionSalt = generateSalt();
             const pinDerivedKey = await deriveKey(pin, encryptionSalt, { pin: true });
             const wrappedKey = await wrapKey(pendingMigrationKey, pinDerivedKey);
@@ -1755,6 +2087,7 @@ export default function App() {
             });
             if (!response.ok) throw new Error('failed to save pin');
             ensureLockRecovery({ login: { kind: 'pin', secret: pin }, phrase: recoveryPhrase }).catch(() => {});
+            await settle?.();
             setShowPinSetup(false);
             setPendingMigrationKey(null);
             setPendingRecoveryPhrase(recoveryPhrase);
@@ -1762,11 +2095,11 @@ export default function App() {
         />
       )}
 
-      {/* PIN Unlock Modal for returning Google users */}
+      {/* PIN unlock for returning Google users */}
       {showPinSetup && !pendingMigrationKey && userId && (
-        <PinSetupModal
+        <PinPage
           isSetup={false}
-          onSubmit={async (pin) => {
+          onSubmit={async (pin, { settle } = {}) => {
             const keyResponse = await fetch(`${API_URL}/account/wrapped-key`, { credentials: 'include' });
             if (!keyResponse.ok) throw new Error('failed to get key data');
             const keyData = await keyResponse.json();
@@ -1775,9 +2108,10 @@ export default function App() {
             await saveSlateKey(userId, slateKey);
             // A lock-recovery keypair the pin opens, made once
             ensureLockRecovery({ login: { kind: 'pin', secret: pin } }).catch(() => {});
+            await settle?.();
             setShowPinSetup(false);
           }}
-          onRecover={async (recoveryPhrase, newPin) => {
+          onRecover={async (recoveryPhrase, newPin, { settle } = {}) => {
             // Fetch recovery-wrapped key from server
             const keyResponse = await fetch(`${API_URL}/account/wrapped-key`, { credentials: 'include' });
             if (!keyResponse.ok) throw new Error('failed to get key data');
@@ -1828,6 +2162,7 @@ export default function App() {
 
             // Save slate key locally
             await saveSlateKey(userId, slateKey);
+            await settle?.();
             setShowPinSetup(false);
 
             // Show new recovery key
@@ -1860,10 +2195,19 @@ export default function App() {
         context={{
           view,
           token,
+          userId,
           currentSlate,
+          rich: showCommandPalette && view === 'writer' && Boolean(writerRef.current?.isRich?.()),
+          mac: inMac,
           isCollab: !!(currentSlate?.is_collab || sharedSlateId)
         }}
         onExecute={handleCommandExecute}
+        onOpenSlate={(row, place) => {
+          if (place?.at >= 0) writerRef.current?.requestCaretAt?.(place.at, place.length);
+          handleSelectSlate({ slate_number: row.slate_number });
+        }}
+        onLinkSlate={(row) => writerRef.current?.insertText?.(`${slateLink(row.title, row.slate_number)} `)}
+        onInsert={(text) => writerRef.current?.insertText?.(text)}
       />
 
     </div>

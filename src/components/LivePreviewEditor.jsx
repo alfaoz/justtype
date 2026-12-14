@@ -1,11 +1,14 @@
-import React, { useRef, useEffect, forwardRef, useImperativeHandle } from 'react';
-import { EditorView, keymap, placeholder, drawSelection, highlightActiveLine } from '@codemirror/view';
-import { EditorState, Compartment } from '@codemirror/state';
+import React, { useRef, useEffect, useState, forwardRef, useImperativeHandle } from 'react';
+import { createPortal } from 'react-dom';
+import { EditorView, ViewPlugin, keymap, placeholder, drawSelection, highlightActiveLine } from '@codemirror/view';
+import { EditorState, Compartment, Prec } from '@codemirror/state';
 import { history, defaultKeymap, historyKeymap, indentWithTab } from '@codemirror/commands';
-import { indentUnit } from '@codemirror/language';
+import { indentUnit, syntaxTree } from '@codemirror/language';
 import { markdownKeymap } from '@codemirror/lang-markdown';
 import { livePreview, richMarkdown } from './livePreview';
 import { strings } from '../strings';
+import { shellScrollMargins } from '../shell';
+import { slateLink } from '../slateLinks';
 
 // Shared extensions: GFM markdown (headings, emphasis, strikethrough, code,
 // quotes, links, lists, task lists, tables, hr, dollar math — no images/mermaid by design)
@@ -54,7 +57,9 @@ const keepCentered = (viewRef) => EditorView.updateListener.of((u) => {
     const scroller = scrollParent(v.dom);
     if (!c || !scroller) return;
     const mid = (c.top + c.bottom) / 2 - scroller.getBoundingClientRect().top;
-    const delta = mid - scroller.clientHeight / 2;
+    // In the iOS shell the keyboard covers the bottom of the scroller (--kb)
+    const kb = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--kb')) || 0;
+    const delta = mid - (scroller.clientHeight - kb) / 2;
     if (Math.abs(delta) < 2) return;
     scroller.scrollTo({ top: scroller.scrollTop + delta, behavior: 'smooth' });
   });
@@ -63,7 +68,95 @@ const clampSel = (sel, len) => (sel && Number.isFinite(sel.anchor)
   ? { anchor: Math.min(Math.max(0, sel.anchor), len), head: Math.min(Math.max(0, sel.head ?? sel.anchor), len) }
   : { anchor: len });
 
-const LivePreviewEditor = forwardRef(function LivePreviewEditor({ content, onChange, puntoClass = '', autofocus = false, centerCaret = false, initialSelection = null, readOnly = false, className = '' }, ref) {
+// `@` and a few letters of a slate's name, right before the caret, outside
+// code and links: { from, to, query }, or null
+const mentionAt = (state) => {
+  const sel = state.selection.main;
+  if (!sel.empty) return null;
+  const line = state.doc.lineAt(sel.head);
+  const m = /(?:^|[\s(\[])@([^@\n]{0,40})$/.exec(line.text.slice(0, sel.head - line.from));
+  if (!m || /^\s|\s{2}/.test(m[1])) return null;
+  const from = sel.head - m[1].length - 1;
+  for (let n = syntaxTree(state).resolveInner(from, 1); n; n = n.parent) {
+    if (/Code|Link|URL|Math/.test(n.name)) return null;
+  }
+  return { from, to: sel.head, query: m[1] };
+};
+
+// The slates `@` offers, under the caret. The editor keeps the keyboard;
+// arrows, enter, tab and escape reach this list only while it is open.
+function MentionList({ mention, onPick, onHover }) {
+  const list = useRef(null);
+  const byPointer = useRef(false);
+  const index = mention?.index;
+  // The chosen row kept in sight when the keys move it (the pointer's own
+  // row is already under it)
+  useEffect(() => {
+    if (byPointer.current) { byPointer.current = false; return; }
+    list.current?.querySelector('.slate-mention-row.is-selected')?.scrollIntoView({ block: 'nearest' });
+  }, [index]);
+  if (!mention) return null;
+  const { items, left, top } = mention;
+  return createPortal(
+    <div ref={list} className="slate-mention" style={{ left, top }} onMouseDown={(e) => e.preventDefault()}>
+      {items.length ? items.map((row, i) => (
+        <button
+          key={row.slate_number}
+          className={`slate-mention-row ${i === index ? 'is-selected' : ''}`}
+          onMouseMove={() => { if (i !== index) { byPointer.current = true; onHover(i); } }}
+          onClick={() => onPick(row)}
+        >
+          <span className="truncate">{row.title}</span>
+          {i === index && <kbd>⏎ {strings.mention.hint}</kbd>}
+        </button>
+      )) : <div className="slate-mention-none">{strings.mention.none}</div>}
+    </div>,
+    document.body,
+  );
+}
+
+const LivePreviewEditor = forwardRef(function LivePreviewEditor({ content, onChange, puntoClass = '', autofocus = false, centerCaret = false, initialSelection = null, readOnly = false, className = '', findSlates = null }, ref) {
+  // `@` for linking another slate (findSlates(query) -> rows with titles)
+  const [mention, setMention] = useState(null);
+  const mentionRef = useRef(null);
+  mentionRef.current = mention;
+  const findRef = useRef(findSlates);
+  findRef.current = findSlates;
+  const dismissedRef = useRef(-1);
+  const pick = (row) => {
+    const v = viewRef.current;
+    const m = mentionRef.current;
+    if (!v || !m) return;
+    const text = `${slateLink(row.title, row.slate_number)} `;
+    v.dispatch({ changes: { from: m.from, to: m.to, insert: text }, selection: { anchor: m.from + text.length } });
+    setMention(null);
+    v.focus();
+  };
+  const pickRef = useRef(pick);
+  pickRef.current = pick;
+  const mentionKeys = Prec.highest(keymap.of([
+    { key: 'ArrowDown', run: () => { const m = mentionRef.current; if (!m?.items.length) return false; setMention({ ...m, index: (m.index + 1) % m.items.length }); return true; } },
+    { key: 'ArrowUp', run: () => { const m = mentionRef.current; if (!m?.items.length) return false; setMention({ ...m, index: (m.index - 1 + m.items.length) % m.items.length }); return true; } },
+    { key: 'Enter', run: () => { const m = mentionRef.current; if (!m?.items.length) return false; pickRef.current(m.items[m.index]); return true; } },
+    { key: 'Tab', run: () => { const m = mentionRef.current; if (!m?.items.length) return false; pickRef.current(m.items[m.index]); return true; } },
+    { key: 'Escape', run: () => { const m = mentionRef.current; if (!m) return false; dismissedRef.current = m.from; setMention(null); return true; } },
+  ]));
+  const watchMention = EditorView.updateListener.of((u) => {
+    if (!findRef.current || !(u.docChanged || u.selectionSet || u.focusChanged)) return;
+    const found = u.view.hasFocus ? mentionAt(u.state) : null;
+    if (!found || found.from === dismissedRef.current) {
+      if (!found) dismissedRef.current = -1;
+      if (mentionRef.current) setMention(null);
+      return;
+    }
+    const items = findRef.current(found.query) || [];
+    // A space with nothing matching: it was only an @ in a sentence
+    if (!items.length && /\s/.test(found.query)) { if (mentionRef.current) setMention(null); return; }
+    const at = u.view.coordsAtPos(found.from);
+    if (!at) return;
+    const same = mentionRef.current && mentionRef.current.from === found.from && mentionRef.current.query === found.query;
+    setMention({ ...found, items, index: same ? Math.min(mentionRef.current.index, Math.max(0, items.length - 1)) : 0, left: at.left, top: at.bottom + 6 });
+  });
   const containerRef = useRef(null);
   const viewRef = useRef(null);
   const nextSelRef = useRef(initialSelection);
@@ -76,6 +169,13 @@ const LivePreviewEditor = forwardRef(function LivePreviewEditor({ content, onCha
       return { anchor: m.anchor, head: m.head };
     },
     setNextSelection: (sel) => { nextSelRef.current = sel; },
+    // Text where the caret is (the palette's math and sums)
+    insert: (text) => {
+      const v = viewRef.current;
+      if (!v) return;
+      v.dispatch(v.state.replaceSelection(text));
+      v.focus();
+    },
     setSelection: (sel) => {
       const v = viewRef.current;
       if (!v) return;
@@ -93,10 +193,13 @@ const LivePreviewEditor = forwardRef(function LivePreviewEditor({ content, onCha
         doc: lastContentRef.current,
         extensions: [
           ...baseExtensions({ reveal: true }),
+          shellScrollMargins(EditorView, ViewPlugin),
           highlightActiveLine(), // marks the caret's line for line focus (index.css)
           history(),
           drawSelection(),
           placeholder(strings.writer.contentPlaceholder),
+          mentionKeys,
+          watchMention,
           keymap.of([...markdownKeymap, ...defaultKeymap, ...historyKeymap, indentWithTab]),
           centering.of(centerCaret ? keepCentered(viewRef) : []),
           editing.of(editable(readOnly)),
@@ -150,15 +253,20 @@ const LivePreviewEditor = forwardRef(function LivePreviewEditor({ content, onCha
       view.dispatch({
         changes: { from, to: prev.length, insert: next.slice(from) },
         selection: clampSel(sel, next.length),
+        // Opened at a place asked for (a word found from the palette)
+        scrollIntoView: Boolean(sel?.reveal),
       });
     }
   }, [content]);
 
   return (
-    <div
-      ref={containerRef}
-      className={`wysiwyg-editor w-full max-w-3xl p-8 ${puntoClass} ${className}`}
-    />
+    <>
+      <div
+        ref={containerRef}
+        className={`wysiwyg-editor writer-column w-full max-w-3xl p-8 ${puntoClass} ${className}`}
+      />
+      <MentionList mention={mention} onPick={pick} onHover={(i) => setMention((m) => (m ? { ...m, index: i } : m))} />
+    </>
   );
 });
 

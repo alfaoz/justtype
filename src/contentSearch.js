@@ -80,7 +80,7 @@ export async function indexDeeper(userId, numbers, onEach) {
   pruneCache(userId).catch(() => {});
 }
 
-// The first line holding the query, cut to fit a row, and how often the
+// The first line holding the query, cut to fit a row or a card, and how often the
 // query appears. `q` is already lower-cased.
 export function findIn(userId, n, q) {
   const rec = texts.get(keyOf(userId, n));
@@ -94,11 +94,24 @@ export function findIn(userId, n, q) {
   const lineStart = hay.lastIndexOf('\n', at) + 1;
   const lineEndRaw = hay.indexOf('\n', at);
   const lineEnd = lineEndRaw < 0 ? text.length : lineEndRaw;
-  const from = Math.max(lineStart, at - 48);
+  // A few words before the query, from the start of a word, so the query
+  // shows even in a card's narrow line
+  let from = Math.max(lineStart, at - 20);
+  if (from > lineStart) {
+    const space = hay.indexOf(' ', from);
+    if (space >= 0 && space < at) from = space + 1;
+  }
   const to = Math.min(lineEnd, at + q.length + 72);
   let before = text.slice(from, at);
   if (from === lineStart) before = before.replace(/^#{1,6}\s+/, '');
   else before = '…' + before;
   const after = text.slice(at + q.length, to) + (to < lineEnd ? '…' : '');
   return { count, before, hit: text.slice(at, at + q.length), after };
+}
+
+// Where in the slate's text the query first appears, for opening it there;
+// -1 when it is not here
+export function offsetOf(userId, n, q) {
+  const rec = texts.get(keyOf(userId, n));
+  return rec && q ? rec.text.toLowerCase().indexOf(q) : -1;
 }

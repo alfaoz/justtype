@@ -6,6 +6,8 @@
 // under the note names the key, and cmd/ctrl+c while the card is up puts
 // the note on the clipboard and that line says so for a moment. Returns a
 // function that takes it all off.
+import { placeCard, hideGlass, cardClass } from './hoverCard';
+
 const copyKey = () => (/Mac|iPhone|iPad/.test(navigator.platform || '') ? '⌘C' : 'ctrl+C');
 export function attachHoverNote(el, note, { copy = true, title = null, tone = null, copyHint = null, copied = 'copied' } = {}) {
   let card = null;
@@ -14,31 +16,28 @@ export function attachHoverNote(el, note, { copy = true, title = null, tone = nu
   let y = 0;
   let saidTimer = null;
   let hintEl = null;
-  const place = () => {
-    if (!card) return;
-    const width = card.offsetWidth;
-    const flipX = x + 12 + width > window.innerWidth - 8;
-    card.style.left = flipX ? '' : `${x + 12}px`;
-    card.style.right = flipX ? `${window.innerWidth - x + 12}px` : '';
-    if (y < 120) { card.style.top = `${y + 16}px`; card.style.transform = 'translateY(8px)'; }
-    else { card.style.top = `${y - 8}px`; card.style.transform = 'translateY(-100%)'; }
-  };
+  let box = null;
+  const place = () => { if (card) placeCard(card, box, x, y); };
+  // The note and title may be asked for when the card opens (what a slate
+  // link knows can arrive after the link is drawn)
+  const read = (v) => (typeof v === 'function' ? v() : v);
   const show = () => {
     if (card) return;
     card = document.createElement('span');
+    card.className = cardClass;
     Object.assign(card.style, { position: 'fixed', zIndex: 9999, pointerEvents: 'none' });
-    const box = document.createElement('span');
-    box.className = 'block bg-[var(--theme-bg-secondary)] border border-[var(--theme-border)] rounded px-3 py-2 text-xs font-mono text-[var(--theme-text-muted)] shadow-lg max-w-[28rem]';
-    if (title) {
+    box = document.createElement('span');
+    box.className = 'hover-card-box block bg-[var(--theme-bg-secondary)] border border-[var(--theme-border)] rounded px-3 py-2 text-xs font-mono text-[var(--theme-text-muted)] shadow-lg max-w-[28rem]';
+    if (read(title)) {
       const h = document.createElement('span');
       h.className = 'block mb-1';
       h.style.color = tone === 'danger' ? 'var(--theme-red)' : 'var(--theme-text)';
-      h.textContent = title;
+      h.textContent = read(title);
       box.appendChild(h);
     }
     const body = document.createElement('span');
     body.className = 'block whitespace-pre-wrap';
-    body.textContent = note;
+    body.textContent = read(note);
     box.appendChild(body);
     if (copy) {
       hintEl = document.createElement('span');
@@ -58,13 +57,15 @@ export function attachHoverNote(el, note, { copy = true, title = null, tone = nu
     document.removeEventListener('keydown', onKey, true);
     card.remove();
     card = null;
+    box = null;
+    hideGlass();
     hintEl = null;
   };
   const onKey = (e) => {
     if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'c') return;
     e.preventDefault();
     e.stopPropagation();
-    navigator.clipboard?.writeText(note).then(() => {
+    navigator.clipboard?.writeText(read(note)).then(() => {
       if (!hintEl) return;
       hintEl.textContent = copied;
       hintEl.style.color = 'var(--theme-green)';
@@ -72,10 +73,11 @@ export function attachHoverNote(el, note, { copy = true, title = null, tone = nu
       saidTimer = setTimeout(() => { if (hintEl) { hintEl.textContent = copyHint ? copyHint(copyKey()) : copyKey(); hintEl.style.color = ''; } }, 1200);
     }).catch(() => {});
   };
-  const onEnter = (e) => { x = e.clientX; y = e.clientY; clearTimeout(timer); timer = setTimeout(show, 200); };
+  // A finger has no hover: a tap never opens the card
+  const onEnter = (e) => { if (e.pointerType !== 'mouse') return; x = e.clientX; y = e.clientY; clearTimeout(timer); timer = setTimeout(show, 200); };
   const onMove = (e) => { x = e.clientX; y = e.clientY; place(); };
-  el.addEventListener('mouseenter', onEnter);
-  el.addEventListener('mousemove', onMove);
-  el.addEventListener('mouseleave', hide);
-  return () => { hide(); el.removeEventListener('mouseenter', onEnter); el.removeEventListener('mousemove', onMove); el.removeEventListener('mouseleave', hide); };
+  el.addEventListener('pointerenter', onEnter);
+  el.addEventListener('pointermove', onMove);
+  el.addEventListener('pointerleave', hide);
+  return () => { hide(); el.removeEventListener('pointerenter', onEnter); el.removeEventListener('pointermove', onMove); el.removeEventListener('pointerleave', hide); };
 }

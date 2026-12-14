@@ -1,14 +1,18 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo, useImperativeHandle, forwardRef } from 'react';
 import { createPortal } from 'react-dom';
-import { API_URL } from '../config';
+import { API_URL, PUBLIC_URL } from '../config';
 import { VERSION } from '../version';
 import { strings } from '../strings';
+import { findConflicts } from '../mergeText';
+import PlainConflicts from './PlainConflicts';
 import { builtInThemes, hiddenThemes, getThemeIds, getTheme, isCustomTheme, addCustomTheme, removeCustomTheme, getExampleThemeJson, validateTheme, applyThemeVariables, syncThemeToServer, syncCustomThemesToServer, MAX_CUSTOM_THEMES, getCustomThemeCount, deviceDefaultTheme } from '../themes';
 import { encryptContent, decryptContent, encryptTitle, decryptTitle, encryptTags, decryptTags, reencryptForApp, decryptOwnerGrant, unwrapKey, wrapKey } from '../crypto';
-import { useScroll, centerTextareaCaret } from '../typewriter';
+import { useScroll, centerTextareaCaret, liftTextareaCaret } from '../typewriter';
 import { markdownOf, FRONT_MATTER, useFrontMatter, setFrontMatter, nextFrontMatter } from '../exporter';
 import { getSlateKey } from '../keyStore';
-import { loadHistory, heldHistory, prepareCheckpoint, commitHistory, labelVersion, forgetHistory, enableHistory, disableHistory } from '../history';
+import { slateTitles, knownTitles, matchSlates } from '../slateIndex';
+import { unlinkSlates } from '../slateLinks';
+import { loadHistory, heldHistory, prepareCheckpoint, commitHistory, labelVersion, forgetHistory, enableHistory, disableHistory, noteVersions, warmHistory } from '../history';
 import { publishTheme, withdrawTheme, myThemeStates, fetchCatalog, themeSlate, forgetThemeSlate } from '../themeCatalog';
 import { fetchSharedSlate } from '../collab';
 import { usePresence } from '../presence';
@@ -22,13 +26,17 @@ import { VerifyBadge } from './VerifyBadge';
 import { SupportButtons } from './SupportButtons';
 import { useEscape } from '../useEscape';
 import { useConnectivity, reportNetworkFailure, isOnline } from '../connectivity';
-import { cacheSlate, getCachedSlate, deleteCachedSlate, getPendingFor, queuePending, newLocalSlateNumber, isLocalSlateNumber, pruneCache } from '../offlineStore';
-import { onSync, watchConnectivity, queueOfflineSave, mergeWithServer } from '../offlineSync';
+import { cacheSlate, getCachedSlate, deleteCachedSlate, getPendingFor, queuePending, deletePending, newLocalSlateNumber, isLocalSlateNumber, pruneCache, fingerprint } from '../offlineStore';
+import { onSync, watchConnectivity, queueOfflineSave, mergeWithServer, mergeTexts, saveAndUpload, uploadQueued, uploadSettled, withSlateSend } from '../offlineSync';
 import { nearbyPeerCount, onNearbyChange } from '../nearbyState';
 import { SettingsRow, controlLabel } from './SettingsRow';
+import { canNativeMenu, canNativePill, setNativePill, hideNativePill, canMacPill, setMacPill, nativeStatusColor, nativeExportText, nativeExportPDF, canShareLink, shareLink, nativeMenu, nativeOpenText, macAlerts, useMacConfirm } from '../shellMenu';
+import { inShell, inMac, dockClearance, kbHeight } from '../shell';
+import { fileRead, fileSave, fileHold, richFile } from '../macFile';
+import { biometry, hasSecret, readSecret, forgetSecret, rememberSecret, deviceUnlockAsked, turnOnDeviceUnlock, turnOffDeviceUnlock } from '../deviceUnlock';
 import { SunIcon, SizeIcon, EyeIcon, HashIcon, PenIcon, PeopleIcon, ClockIcon, LinkIcon } from './icons';
 import { LockPanel } from './LockPanel';
-import { LockRecoverModal } from './LockRecoverModal';
+import { DeviceUnlockAsk } from './DeviceUnlockAsk';
 import { SharePanel } from './SharePanel';
 import { makeShareKey, fragmentOf, encryptShare, wrapForPassphrase, expiryAt, expiryChoice } from '../share';
 import { openDocKey, onLockChange, relock, relockOthers, touchLock, fetchLockRecovery, currentRecoveryKey, ensureLockRecovery, loginKind, loginKindsOf, waysOf, recoveryWaysFor, verifyLogin, verifyRecoveryWay, unlockSlate, recoverSlate, saveLockChange } from '../slateLock';
@@ -38,7 +46,7 @@ import { openDocKey, onLockChange, relock, relockOthers, touchLock, fetchLockRec
 const statusTone = (status) => {
   const { privateDraft, savedAsPrivate } = strings.writer.status;
   if (status === strings.errors.saveFailed || status === strings.writer.connectivity.notSaved) return 'text-red-400';
-  if (status === privateDraft || status === savedAsPrivate || /\bto resolve$/.test(status)) return 'text-orange-400';
+  if (status === privateDraft || status === savedAsPrivate || status === strings.writer.file.gone || /\bto resolve$/.test(status)) return 'text-orange-400';
   return 'text-green-500';
 };
 // Offline, a failed save is expected and reads as a state, not a failure
@@ -57,9 +65,15 @@ const loadCollabChunk = () => (collabChunk ||= import('./CollabEditor'));
 // may have rich slates waiting; anyone whose local draft is rich certainly
 // does. For a first-time anonymous visitor (plain textarea, no slates) there is
 // nothing to preload, so they are not charged for it.
+// A new slate's editor: the one last chosen for a draft, else rich, which is
+// where newcomers (and phones) start
+const draftMode = () => {
+  try { return localStorage.getItem('justtype-draft-mode') === 'plain' ? 'plain' : 'wysiwyg'; } catch { return 'wysiwyg'; }
+};
+
 const richEditorLikely = () => {
   try {
-    return localStorage.getItem('justtype-draft-mode') === 'wysiwyg'
+    return draftMode() === 'wysiwyg'
       || !!localStorage.getItem('justtype-username');
   } catch (e) {
     return false;
@@ -92,13 +106,18 @@ const CollabPanelLazy = React.lazy(() => import('./CollabPanel'));
 
 /** A link inside the about card: white, and always a new tab so the modal (and
  *  whatever is unsaved behind it) is never navigated away from. */
-function AboutLink({ href, children }) {
+// The app says which build it is: the same version, marked -m
+const shownVersion = inShell ? `${VERSION}-m` : VERSION;
+
+function AboutLink({ href, children, className = 'text-[var(--theme-accent)] hover:underline underline-offset-2 transition-colors' }) {
+  // In the apps, the app's own pages open in the app: in place on the phone
+  // (src/shellMenu.js), as a tab on the Mac (mac/MainWindow.swift)
   return (
     <a
       href={href}
       target="_blank"
       rel="noopener noreferrer"
-      className="text-[var(--theme-accent)] hover:underline underline-offset-2 transition-colors"
+      className={className}
     >
       {children}
     </a>
@@ -127,7 +146,7 @@ function SheetRow({ label, value, accent, onClick, highlight }) {
  */
 function EditorSkeleton({ text, punto }) {
   return (
-    <div className={`w-full max-w-3xl p-8 leading-relaxed whitespace-pre-wrap punto-${punto}`}>
+    <div className={`writer-column w-full max-w-3xl p-8 leading-relaxed whitespace-pre-wrap punto-${punto}`}>
       {text || ''}
     </div>
   );
@@ -201,16 +220,30 @@ async function pullAppEdits(slateNumber, masterKey) {
 // Tags of a loaded slate sit under its doc key when it is collaborative
 const collabDocKeyRefForTags = (data, slateKey) => (data.is_collab && data.collab_wrapped_key ? unwrapKey(data.collab_wrapped_key, slateKey) : slateKey);
 
-export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, onLogin, onZenModeChange, parentZenMode, onOpenAuthModal, sharedSlateId = null, onOpenAsNewSlate }, ref) => {
+export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, onLogin, onZenModeChange, parentZenMode, onOpenAuthModal, sharedSlateId = null, onOpenAsNewSlate, onUnsavedDraft, fileDoc = null }, ref) => {
   const [content, setContent] = useState('');
   // Mirrors `content` for effects that must see the value as of *now* rather
   // than as of the render they closed over (see the slate-load effect below).
   const contentRef = useRef('');
   contentRef.current = content;
+  // A file the Mac app opened (macFile.js): the writer edits the file and
+  // nothing about it reaches the account. `fileBaseRef` is the file as last
+  // read or written here, { version, text }: what saves name and merges
+  // start from; null once the file is let go.
+  const inFile = Boolean(fileDoc);
+  const [fileName, setFileName] = useState('');
+  const [fileFrom, setFileFrom] = useState(null);
+  const fileBaseRef = useRef(null);
+  const fileGoneRef = useRef(false);
+  const fileHeldRef = useRef(false);
   const [title, setTitle] = useState('');
   const [status, setStatus] = useState('ready');
   const [zenMode, setZenMode] = useState(false);
-  const [isLoading, setIsLoading] = useState(false);
+  // Opening on a slate starts loading, so the empty editor never shows first
+  const [isLoading, setIsLoading] = useState(() => Boolean(currentSlate && token && !sharedSlateId));
+  // That first load arrives with the text's own entrance, no cover fading
+  // over it; its "loading slate..." words wait, so a quick load never shows them
+  const openingLoadRef = useRef(Boolean(currentSlate && token && !sharedSlateId));
   // Caret memory, per device: where the caret and the scroll were when the
   // slate was last left, kept with the device copy and put back on open
   const mainRef = useRef(null);
@@ -227,6 +260,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
   const [showSaveMenu, setShowSaveMenu] = useState(false);
   const [editorMode, setEditorModeState] = useState('plain'); // 'plain' | 'wysiwyg' — a per-document setting
   const [showMobileMenu, setShowMobileMenu] = useState(false);
+  const pillRef = useRef(null);
   // Drag-to-dismiss for the mobile sheet: how far it has been pulled down, and
   // whether a finger is currently on it (which turns the snap transition off so
   // the sheet tracks the finger exactly).
@@ -285,6 +319,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
     lockedSlateRef.current = null;
     lockGateRef.current = null;
     setLockGate(null);
+    setLockRecover(null);
     setLockPrompt(null);
     setLockDocKey(null);
     setIsLocked(false);
@@ -296,6 +331,11 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
   const [collabReloadKey, setCollabReloadKey] = useState(0);
   // null | 'people' | 'history' — the collab side panel and which tab it shows
   const [collabPanel, setCollabPanel] = useState(null);
+  // What the panel opened on: opened for history on a private slate it is
+  // history alone; opened for collab it has the people to invite
+  const collabOpenedOn = useRef(null);
+  if (!collabPanel) collabOpenedOn.current = null;
+  else if (!collabOpenedOn.current) collabOpenedOn.current = collabPanel;
   // Live handle into the collab editor ({ replaceText }) for history restores
   const collabApiRef = useRef(null);
   // Rooms are keyed by the slate's DB id (not the per-user slate_number)
@@ -352,6 +392,10 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
   // The version of the open slate as loaded (server timestamp + encrypted
   // blob): the base its edits started from, for conflict detection and merge
   const loadedSlateRef = useRef(null);
+  // The body the text in the editor was written on (loaded, or last saved
+  // here): a queued save names it, so its upload can tell this editor's
+  // earlier saves from another tab's
+  const lineageRef = useRef(null);
   // The number of a slate this editor just created (or that got its server
   // number after an offline save): its text is already on screen, so the
   // load effect adopts the number instead of refetching behind the overlay
@@ -378,6 +422,18 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
   const [threeDotsTransform, setThreeDotsTransform] = useState(0);
   const textareaRef = useRef(null);
   const richEditorRef = useRef(null); // LivePreviewEditor handle ({ focus })
+  // On the Mac the tab is named by the slate: its title, else its first line
+  // and a file's tab by the file's name
+  const tabName = inMac ? (inFile ? fileName : ((title || (content || '').split('\n').find((l) => l.trim()) || '').replace(/^#{1,6}\s+/, '').trim().slice(0, 60) || strings.tabs.newSlate)) : null;
+  useEffect(() => { if (tabName) document.title = inFile ? tabName : `${strings.tabs.slate} | ${tabName}`; }, [tabName, inFile]);
+  // `@` in the rich editor: this account's slates by name, titles decrypted
+  // here; the slate being written is not offered
+  useEffect(() => { if (token && userId) slateTitles(userId).catch(() => {}); }, [token, userId]);
+  // A file is read by other apps, where a slate's address means nothing
+  const findSlates = useMemo(() => (token && userId && !inFile ? (q) => {
+    if (!knownTitles(userId).length) slateTitles(userId).catch(() => {});
+    return matchSlates(knownTitles(userId).filter((r) => r.slate_number !== currentSlate?.slate_number), q, 200);
+  } : null), [token, userId, currentSlate?.slate_number, inFile]);
   const saveTimeoutRef = useRef(null);
   const saveMenuTimeoutRef = useRef(null);
   const announceRef = useRef(null);
@@ -413,6 +469,23 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
   const threeDotsRef = useRef(null);
   const draftRestoredRef = useRef(false);
   const localDraftTimeoutRef = useRef(null);
+  const draftSeqRef = useRef(0);
+  // Gone for good: a seal still running must not write it back
+  const dropDraft = () => { draftSeqRef.current++; localStorage.removeItem('justtype-draft'); };
+  // The unsaved draft is kept sealed under the account's key when there is
+  // one: { sealed } instead of { content, title }. Signed out it stays as
+  // typed, and a sealed draft waits for the key.
+  const sealDraft = async (draft) => {
+    const key = userId ? await getSlateKey(userId).catch(() => null) : null;
+    if (!key) return draft;
+    try { return { sealed: await encryptContent(JSON.stringify(draft), key) }; } catch { return draft; }
+  };
+  const openDraft = async (stored) => {
+    if (!stored?.sealed) return stored;
+    const key = userId ? await getSlateKey(userId).catch(() => null) : null;
+    if (!key) return null;
+    return JSON.parse(await decryptContent(stored.sealed, key));
+  };
   // Settings strip overflow: fades apply only where more content hides, and a
   // slim thumb under the strip hints that it scrolls. The thumb is driven
   // through refs so scrolling never re-renders the component.
@@ -465,29 +538,35 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
   // Restore local draft on initial mount (only if no slate is being loaded)
   useEffect(() => {
     // Only restore if we're on a new slate (no currentSlate) and no content yet
-    if (!currentSlate && !sharedSlateId && !content) {
-      // Restore the draft's editor mode preference too
-      if (localStorage.getItem('justtype-draft-mode') === 'wysiwyg') {
-        setEditorModeState('wysiwyg');
-      }
-      try {
-        const savedDraft = localStorage.getItem('justtype-draft');
-        if (savedDraft) {
-          const draft = JSON.parse(savedDraft);
+    if (!currentSlate && !sharedSlateId && !fileDoc && !content) {
+      // The draft's editor mode too
+      setEditorModeState(draftMode());
+      (async () => {
+        try {
+          const savedDraft = localStorage.getItem('justtype-draft');
+          if (!savedDraft) return;
+          const draft = await openDraft(JSON.parse(savedDraft));
+          // Not readable here (signed out): it waits for the account's key
+          if (!draft) return;
+          // Typing started while the key was fetched: that wins
+          if (contentRef.current) return;
           if (draft.content && draft.content.trim()) {
             setContent(draft.content);
             contentRef.current = draft.content;
             if (draft.title) setTitle(draft.title);
             draftRestoredRef.current = true;
             setHasUnsavedChanges(true);
-            setStatus(strings.writer.status.draftRestored);
-            setTimeout(() => setStatus('ready'), 3000);
+            // An app keeps the draft as a matter of course: only the web says so
+            if (!inShell && !inMac && !window.matchMedia('(pointer: coarse)').matches) {
+              setStatus(strings.writer.status.draftRestored);
+              setTimeout(() => setStatus('ready'), 3000);
+            }
           }
+        } catch (e) {
+          // Ignore invalid draft data
+          dropDraft();
         }
-      } catch (e) {
-        // Ignore invalid draft data
-        localStorage.removeItem('justtype-draft');
-      }
+      })();
     }
   }, []); // Only run on mount
 
@@ -500,8 +579,8 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
     }
 
     // Only save draft for new slates (not when editing existing ones,
-    // and never for a slate someone shared with us)
-    if (currentSlate || isShared) {
+    // and never for a slate someone shared with us, or a file)
+    if (currentSlate || isShared || fileDoc) {
       return;
     }
 
@@ -511,16 +590,16 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
     }
 
     // Debounce localStorage writes
-    localDraftTimeoutRef.current = setTimeout(() => {
+    localDraftTimeoutRef.current = setTimeout(async () => {
       if (content.trim()) {
-        localStorage.setItem('justtype-draft', JSON.stringify({
-          content,
-          title,
-          timestamp: Date.now()
-        }));
+        const seq = ++draftSeqRef.current;
+        const sealed = await sealDraft({ content, title });
+        // A later keystroke's write has started: this one is stale
+        if (seq !== draftSeqRef.current) return;
+        localStorage.setItem('justtype-draft', JSON.stringify({ ...sealed, timestamp: Date.now() }));
       } else {
         // Clear draft if content is empty
-        localStorage.removeItem('justtype-draft');
+        dropDraft();
       }
     }, 500);
 
@@ -594,14 +673,60 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
     })();
   }, [isShared, currentSlate, userId]);
 
-  // Load current slate
+  // Collaborators' edits reach the owner's editor too, and the owner's writer
+  // is what keeps the slate's own copy current (the lists' counts, device
+  // copies, search, exports). For their edits alone that copy follows at most
+  // once a minute; the owner's own typing autosaves as it always has.
+  const COLLAB_REMOTE_SAVE_MS = 60 * 1000;
+  const collabSaveRef = useRef({ local: false, at: 0, timer: null, save: null });
+  useEffect(() => { collabSaveRef.current.save = isShared ? null : saveSlate; });
+  useEffect(() => () => {
+    clearTimeout(collabSaveRef.current.timer);
+    collabSaveRef.current = { local: false, at: 0, timer: null, save: null };
+  }, [currentSlate?.slate_number, collabDocKey]);
+  const armCollabSave = () => {
+    const r = collabSaveRef.current;
+    if (r.timer || !r.save) return;
+    r.timer = setTimeout(() => {
+      r.timer = null;
+      r.at = Date.now();
+      if (r.save) r.save();
+    }, Math.max(r.at + COLLAB_REMOTE_SAVE_MS - Date.now(), 2000));
+  };
+  const handleCollabChange = (text, remote) => {
+    if (remote) armCollabSave();
+    else collabSaveRef.current.local = true;
+    setContent(text);
+  };
+  // Asked by the autosave: true while a save of collaborators' edits alone
+  // waits for the timer above
+  const holdCollabAutosave = () => {
+    const r = collabSaveRef.current;
+    if (!collabDocKey || r.local) {
+      clearTimeout(r.timer);
+      r.timer = null;
+      r.local = false;
+      r.at = Date.now();
+      return false;
+    }
+    armCollabSave();
+    return true;
+  };
+
+    // Load current slate. A load started while the session check ran is not
+  // repeated when the check comes back ('checking' becomes the session):
+  // the slate is already loading, from the same cookie.
+  const loadedUnderRef = useRef(null); // { n, checking } of the last load started here
   useEffect(() => {
-    if (isShared) return;
+    if (isShared || fileDoc) return;
     if (currentSlate && token) {
       if (adoptedSlateRef.current != null && adoptedSlateRef.current === currentSlate.slate_number) {
         adoptedSlateRef.current = null;
         return;
       }
+      const prev = loadedUnderRef.current;
+      loadedUnderRef.current = { n: currentSlate.slate_number, checking: token === 'checking' };
+      if (prev?.checking && token !== 'checking' && prev.n === currentSlate.slate_number) return;
       setIsLoading(true);
       loadSlate(currentSlate.slate_number);
     } else if (!currentSlate && !contentRef.current.trim()) {
@@ -793,8 +918,9 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
   useEffect(() => {
     const handleBeforeUnload = (e) => {
       // Only trigger for actual page navigation (close tab, refresh, external link)
-      // Never trigger for internal React navigation
-      if (hasUnsavedChanges && content.trim()) {
+      // Never trigger for internal React navigation. Text already in the
+      // device queue is safe: it goes up the next time justtype opens.
+      if (hasUnsavedChanges && content.trim() && JSON.stringify({ content }) !== lastSavedContentRef.current) {
         e.preventDefault();
         e.returnValue = '';
         return '';
@@ -849,11 +975,18 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
     checkSubscriptionAndDonate();
   }, []);
 
-  // Track supporter tier on mount
+  // Track supporter tier on mount. The visit is counted once a day on this
+  // device; in between, the tier that visit returned stands. Back from a
+  // payment the plan is asked for at once, and again a little later: the
+  // webhook that upgrades it can land after the redirect.
+  const backFromPaymentRef = useRef(typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('payment') === 'success');
   useEffect(() => {
+    if (!token || token === 'checking') return; // once, when the session is known
+    const visitKey = `justtype-visit-${userId}`;
+    const remember = (tier) => {
+      try { localStorage.setItem(visitKey, JSON.stringify({ at: Date.now(), tier: tier || null })); } catch { /* storage unavailable */ }
+    };
     const fetchSupporterTier = async () => {
-      if (!token || token === 'checking') return; // once, when the session is known
-
       try {
         const response = await fetch(`${API_URL}/user/visit`, {
           method: 'POST',
@@ -865,13 +998,31 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
           if (data.supporterTier) {
             setSupporterTier(data.supporterTier);
           }
+          remember(data.supporterTier);
         }
       } catch (err) {
         console.error('Failed to fetch supporter tier:', err);
       }
     };
 
+    const paid = backFromPaymentRef.current;
+    backFromPaymentRef.current = false;
+    let last = null;
+    try { last = JSON.parse(localStorage.getItem(visitKey) || 'null'); } catch { last = null; }
+    if (!paid && last && Date.now() - last.at < 24 * 60 * 60 * 1000) {
+      if (last.tier) setSupporterTier(last.tier);
+      return;
+    }
     fetchSupporterTier();
+    if (!paid) return;
+    const recheck = setTimeout(async () => {
+      try {
+        const response = await fetch(`${API_URL}/account/storage`, { credentials: 'include' });
+        const data = await response.json();
+        if (response.ok && data.supporterTier) { setSupporterTier(data.supporterTier); remember(data.supporterTier); }
+      } catch { /* the next visit asks again */ }
+    }, 8000);
+    return () => clearTimeout(recheck);
   }, [token]);
 
   // Track unsaved changes
@@ -914,19 +1065,25 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
       adoptSlate({ ...currentSlate, ...e.slate, slate_number: e.to, local: false });
     } else if (e.type === 'merged' && open != null && open === e.slateNumber) {
       loadedSlateRef.current = { updated_at: e.updated_at ?? null, encryptedContent: e.encryptedContent ?? null };
-      setContent(e.text);
+      lineageRef.current = fingerprint(e.encryptedContent);
+      // Words typed while the merged save was on its way are merged onto
+      // the result too, instead of being replaced by it
+      const now = contentRef.current;
+      const next = e.ours == null || now === e.ours ? e.text : mergeTexts(e.ours, now, e.text).text;
+      setContent(next);
+      contentRef.current = next;
       lastSavedContentRef.current = JSON.stringify({ content: e.text });
       loadedHadTextRef.current = !!(e.text || '').trim();
-      setHasUnsavedChanges(false);
+      setHasUnsavedChanges(next !== e.text);
       setStatus(e.conflicts ? strings.writer.connectivity.conflicts(e.conflicts) : strings.writer.connectivity.merged);
       if (!e.conflicts) setTimeout(() => setStatus('ready'), 4000);
     } else if (e.type === 'flushed' && open != null && open === e.slateNumber && e.updated_at) {
       // A queued edit of the open slate reached the account: the next save
       // starts from that version
       loadedSlateRef.current = { updated_at: e.updated_at, encryptedContent: e.encryptedContent ?? loadedSlateRef.current?.encryptedContent ?? null };
-    } else if (e.type === 'started') {
+    } else if (e.type === 'started' && !e.quiet) {
       setStatus(strings.writer.connectivity.syncing);
-    } else if (e.type === 'finished' && !e.failed) {
+    } else if (e.type === 'finished' && !e.failed && !e.quiet) {
       setStatus((prev) => prev === strings.writer.connectivity.syncing ? 'ready' : prev);
     }
   }), [currentSlate, onSlateChange]);
@@ -938,6 +1095,11 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
     }
 
     saveTimeoutRef.current = setTimeout(() => {
+      // A file: into the file, emptied or not
+      if (fileDoc) {
+        if (hasUnsavedChanges) saveFile();
+        return;
+      }
       if (hasUnsavedChanges && (content || (currentSlate && !shareUrl))) {
         if (!token) {
           // Not logged in - trigger header nudge instead of modal
@@ -950,7 +1112,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
               window.triggerLoginNudge();
             }
           }
-        } else if (currentSlate) {
+        } else if (currentSlate && !holdCollabAutosave()) {
           // Logged in with existing slate - auto-save
           saveSlate();
         }
@@ -958,7 +1120,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
     }, 2000);
 
     return () => clearTimeout(saveTimeoutRef.current);
-  }, [content, hasUnsavedChanges, token, currentSlate, shareUrl]);
+  }, [content, hasUnsavedChanges, token, currentSlate, shareUrl, fileDoc]);
 
   // Cleanup nudge timeout on unmount
   useEffect(() => {
@@ -981,10 +1143,12 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
         setZenMode(false);
       }
 
-      // Cmd/Ctrl + S: Save to account
+      // Cmd/Ctrl + S: Save to account (a file, into the file)
       if (cmdOrCtrl && e.key === 's') {
         e.preventDefault();
-        if (token) {
+        if (fileDoc) {
+          saveFile({ explicit: true });
+        } else if (token) {
           saveSlate({ explicit: true });
         } else {
           onLogin();
@@ -1006,7 +1170,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [content, title, token, currentSlate]);
+  }, [content, title, token, currentSlate, fileDoc]);
 
   // Tab-to-indent handler for textarea
   const handleTextareaKeyDown = (e) => {
@@ -1079,7 +1243,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
     const handlePopstate = async (e) => {
       if (hasUnsavedChanges && content.trim() && token && currentSlate) {
         e.preventDefault();
-        await saveSlateSync();
+        await saveBeforeLeaving();
       }
     };
 
@@ -1091,7 +1255,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
   // drafts the preference rides along in localStorage until first save.
   const setEditorMode = (mode) => {
     setEditorModeState(mode);
-    if (isShared) return; // view preference only — not ours to persist
+    if (isShared || fileDoc) return; // view preference only — not ours to persist
     if (currentSlate && token) {
       fetch(`${API_URL}/slates/${currentSlate.slate_number}/metadata`, {
         method: 'PATCH',
@@ -1122,9 +1286,27 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
   });
   // Keep the caret line in the middle while typing in the plain editor
   const centerIfWanted = () => {
-    if (scrollMode !== 'centered') return;
+    if (scrollMode !== 'centered') return keepCaretClear();
     requestAnimationFrame(() => centerTextareaCaret(mainRef.current, textareaRef.current));
   };
+  // In the app the caret's line rests above the pills, not behind them: iOS
+  // scrolls the plain editor only as far as the keyboard (a second look
+  // catches its own scroll landing after the first)
+  const keepCaretClear = () => {
+    if (!inShell || scrollMode === 'centered') return;
+    const lift = () => liftTextareaCaret(mainRef.current, textareaRef.current, dockClearance(), kbHeight());
+    requestAnimationFrame(lift);
+    setTimeout(lift, 120);
+  };
+  const keepCaretClearRef = useRef(keepCaretClear);
+  keepCaretClearRef.current = keepCaretClear;
+  // Once the keyboard is up, the same for the line the caret is on
+  useEffect(() => {
+    if (!inShell) return undefined;
+    const reveal = () => { if (document.activeElement === textareaRef.current) keepCaretClearRef.current(); };
+    window.addEventListener('shell:caret', reveal);
+    return () => window.removeEventListener('shell:caret', reveal);
+  }, []);
   // The caret goes back where it was once the slate is on screen
   useEffect(() => {
     if (isLoading) return;
@@ -1136,12 +1318,13 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
     if (c.end) { ta.setSelectionRange(len, len); ta.focus(); if (mainRef.current) mainRef.current.scrollTop = mainRef.current.scrollHeight; }
     else {
       ta.setSelectionRange(Math.min(c.anchor ?? len, len), Math.min(c.head ?? len, len));
-      if (mainRef.current) mainRef.current.scrollTop = c.scroll || 0;
+      if (c.reveal) { ta.focus(); requestAnimationFrame(() => centerTextareaCaret(mainRef.current, ta)); }
+      else if (mainRef.current) mainRef.current.scrollTop = c.scroll || 0;
     }
     caretRestoreRef.current = null;
   }, [isLoading, editorMode, contentFadeKey]);
 
-  const loadSlate = async (id) => {
+  const loadSlate = async (id, { network = false } = {}) => {
     relockOthers(id);
     saveCaret();
     caretSlateRef.current = id;
@@ -1155,8 +1338,19 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
       let data = null;
       let fromCache = false;
       let gone = false;
-      if (isLocalSlateNumber(id) || pending) {
+      // In the app the device copy opens at once and the server is asked
+      // after, in the background (checkServerCopy): the wait for the network
+      // was most of the time it took a slate to appear. Live collab slates
+      // keep their own path.
+      const copyFirst = inShell && !network && isOnline() && Boolean(cached?.data?.encryptedContent)
+        && !cached.data.is_collab && !cached.data.deleted_at;
+      // A slate kept off this device has no copy for its queued edit to sit
+      // in: the server's slate opens with the queued text in it instead
+      if (isLocalSlateNumber(id) || (pending && (cached?.data?.encryptedContent || pending.op !== 'put'))) {
         if (!cached?.data?.encryptedContent) throw new Error('local copy missing');
+        data = cached.data;
+        fromCache = true;
+      } else if (copyFirst) {
         data = cached.data;
         fromCache = true;
       } else {
@@ -1181,6 +1375,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
           if (!response.ok) throw new Error(`load ${response.status}`);
           data = await response.json();
           setTrashedSlate(data.deleted_at ? id : null);
+          noteVersions(userId, id, data.history_count);
         } catch (netErr) {
           if (gone) {
             leaveGoneSlate(id);
@@ -1192,6 +1387,8 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
             return;
           }
           reportNetworkFailure();
+          // Not a load to stand for the one the session check would repeat
+          if (loadedUnderRef.current?.n === id) loadedUnderRef.current = null;
           if (!cached?.data?.encryptedContent) {
             setStatus(strings.writer.connectivity.notAvailableOffline);
             setIsLoading(false);
@@ -1202,9 +1399,12 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
           fromCache = true;
         }
       }
+      // An edit still queued is the newest text this device has of the slate
+      if (pending?.op === 'put' && pending.body?.encryptedContent) data = { ...data, encryptedContent: pending.body.encryptedContent };
       if (!fromCache && userId && data.encrypted && !data.deleted_at) cacheSlate(userId, id, data, { opened: true }).catch(() => {});
       else if (cached && userId) cacheSlate(userId, id, {}, { opened: true }).catch(() => {});
       loadedSlateRef.current = { updated_at: data.updated_at ?? null, encryptedContent: data.encryptedContent ?? null };
+      lineageRef.current = fingerprint(data.encryptedContent);
       let slateContent;
       let slateTitle = data.title;
       let slateKey = null;
@@ -1276,7 +1476,9 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
 
       // Two-way sync: adopt any newer edit a connected app made to this slate.
       // (Collab and locked slates are never app-shared — enforced server-side.)
-      if (!fromCache && data.encrypted && slateKey && !data.is_published && !data.is_collab && !data.is_locked) {
+      // Not over an edit of our own still queued, nor when the server says
+      // no app holds a copy.
+      if (!fromCache && !pending && data.encrypted && slateKey && !data.is_published && !data.is_collab && !data.is_locked && data.has_grants !== false) {
         const merged = await pullAppEdits(id, slateKey);
         if (merged) {
           slateContent = merged.content;
@@ -1289,7 +1491,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
       if (data.encrypted_tags && slateKey) {
         decryptTags(data.encrypted_tags, collabDocKeyRefForTags(data, slateKey)).then(t => { slateFactsRef.current.tags = Array.isArray(t) ? t : []; }).catch(() => {});
       }
-      if (!caretRestoreRef.current?.end) caretRestoreRef.current = cached?.data?.caret || null;
+      if (!caretRestoreRef.current?.end && !caretRestoreRef.current?.reveal) caretRestoreRef.current = cached?.data?.caret || null;
       if (caretRestoreRef.current && !caretRestoreRef.current.end) richEditorRef.current?.setNextSelection?.(caretRestoreRef.current);
       else if (caretRestoreRef.current?.end) richEditorRef.current?.setNextSelection?.({ anchor: slateContent.length });
       setContent(slateContent);
@@ -1298,7 +1500,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
       setLockGate(gate);
       setLockPrompt(null);
       setEditorModeState(data.editor_mode === 'wysiwyg' ? 'wysiwyg' : 'plain');
-      setShareUrl(data.is_published ? `${window.location.origin}/s/${data.share_id}` : null);
+      setShareUrl(data.is_published ? `${PUBLIC_URL}/s/${data.share_id}` : null);
       setShareInfo({ private: !!data.share_private, wrappedKey: data.share_wrapped_key || null, passSalt: data.share_pass_salt || null, passWrappedKey: data.share_pass_wrapped_key || null, expiresAt: data.share_expires_at || null });
       shareKeyRef.current = null;
       setShareLink(null);
@@ -1308,14 +1510,59 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
       lastSavedContentRef.current = JSON.stringify({ content: slateContent });
       loadedHadTextRef.current = !!(slateContent || '').trim();
       setHasUnsavedChanges(false);
-      setLoadingFadeOut(true);
       setContentFadeKey(prev => prev + 1);
-      setTimeout(() => { setIsLoading(false); setLoadingFadeOut(false); }, 300);
+      // From the device copy there was hardly a wait: no fade to sit through
+      if (openingLoadRef.current || copyFirst) {
+        openingLoadRef.current = false;
+        setIsLoading(false);
+      } else {
+        setLoadingFadeOut(true);
+        setTimeout(() => { setIsLoading(false); setLoadingFadeOut(false); }, 300);
+      }
+      if (copyFirst) checkServerCopy(id, data, slateContent);
     } catch (err) {
       console.error('Failed to load slate:', err);
+      if (loadedUnderRef.current?.n === id) loadedUnderRef.current = null;
       setIsLoading(false);
       setLoadingFadeOut(false);
     }
+  };
+
+  // After a slate opened from the device copy: the server's copy, fetched
+  // quietly. Nearly always the same, and only the device copy's bookkeeping
+  // changes. Newer, it takes the page's place while nothing has been typed
+  // yet; once something has, the next save meets the change the usual way
+  // (409, then the merge). A connected app's edit is pulled the same way.
+  const checkServerCopy = async (id, shown, shownContent) => {
+    const stillHere = () => String(currentSlateRef.current?.slate_number ?? '') === String(id);
+    const untouched = () => stillHere() && contentRef.current === shownContent;
+    try {
+      const response = await fetch(`${API_URL}/slates/${id}`, { credentials: 'include' });
+      if (response.status === 401) {
+        const body = await response.json().catch(() => ({}));
+        if (body.code === 'ENCRYPTION_KEY_MISSING' && stillHere()) onLogin();
+        return;
+      }
+      if (response.status === 404 || response.status === 410) {
+        if (stillHere()) { leaveGoneSlate(id); setContent(''); setTitle(''); setStatus('ready'); }
+        return;
+      }
+      if (!response.ok) return;
+      const data = await response.json();
+      const same = (data.updated_at ?? null) === (shown.updated_at ?? null) && data.encryptedContent === shown.encryptedContent;
+      if (!same) {
+        if (untouched()) loadSlate(id, { network: true });
+        return;
+      }
+      if (userId && data.encrypted && !data.deleted_at) cacheSlate(userId, id, data, { opened: true }).catch(() => {});
+      if (stillHere()) setTrashedSlate(data.deleted_at ? id : null);
+      noteVersions(userId, id, data.history_count);
+      if (data.encrypted && !data.is_published && !data.is_collab && !data.is_locked && data.has_grants !== false && userId) {
+        const slateKey = await getSlateKey(userId);
+        const merged = slateKey ? await pullAppEdits(id, slateKey) : null;
+        if (merged && untouched()) loadSlate(id, { network: true });
+      }
+    } catch { /* offline again: the device copy stands */ }
   };
 
   const handleStripeCheckout = async (tier, amount, email) => {
@@ -1339,10 +1586,6 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
       const data = await response.json();
 
       if (response.ok && data.url) {
-        // Store tier for test upgrade after payment
-        if (token) {
-          localStorage.setItem('justtype-pending-tier', tier);
-        }
         // Redirect to Stripe checkout
         window.location.href = data.url;
       } else {
@@ -1356,19 +1599,30 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
     }
   };
 
-  // Save before leaving the slate: same path as autosave
-  const saveSlateSync = async () => {
+  // Save before leaving the slate: same path as autosave, but it waits for
+  // nothing past this device. A save still waiting on the server stops
+  // waiting too; its upload carries on without the writer.
+  const saveBeforeLeaving = async () => {
     if (isShared || !token || !currentSlate) return;
-    await saveSlate();
+    hurryRef.current?.();
+    await saveSlate({ leaving: true });
   };
 
   // Expose save function to parent via ref
   useImperativeHandle(ref, () => ({
     saveBeforeNavigate: async () => {
+      if (fileDoc) {
+        await saveFile({ leaving: true });
+        return;
+      }
       if (hasUnsavedChanges && token && currentSlate) {
-        await saveSlateSync();
+        await saveBeforeLeaving();
       }
     },
+    // Another app changed the open file (App.jsx FILE_CHANGED)
+    fileChanged: (change) => fileChanged(change),
+    // The tab lets its file go (App.jsx leaveFile): nothing more is written to it
+    letFileGo: () => { fileBaseRef.current = null; },
     hasUnsavedChanges: () => hasUnsavedChanges,
     needsRepublish: () => wasPublishedBeforeEdit,
     getContent: () => content,
@@ -1378,14 +1632,14 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
       setTitle('');
       setHasUnsavedChanges(false);
       lastSavedContentRef.current = '';
-      localStorage.removeItem('justtype-draft');
-      setEditorModeState(localStorage.getItem('justtype-draft-mode') === 'wysiwyg' ? 'wysiwyg' : 'plain');
+      dropDraft();
+      setEditorModeState(draftMode());
       setCollabDocKey(null);
       setCollabSlateDbId(null);
       setCollabPanel(null);
     },
     // Command palette methods
-    saveSlate: () => saveSlate({ explicit: true }),
+    saveSlate: () => (fileDoc ? saveFile({ explicit: true }) : saveSlate({ explicit: true })),
     toggleEditorMode: () => toggleEditorMode(),
     openPublishMenu: () => setSharePanel(true),
     openCollab: () => openCollab(),
@@ -1395,6 +1649,8 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
         && window.matchMedia('(min-width: 768px)').matches;
       if (desktop) {
         if (!showSettingsMenu) handleToggleMenu();
+      } else if (inMac) {
+        openPillMenu();
       } else {
         setSheetDrag({ y: 0, dragging: false });
         setShowMobileMenu(true);
@@ -1405,6 +1661,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
       setTimeout(() => setHighlightNew(false), 6000);
     },
     openHistory: () => setCollabPanel('history'),
+    openExportMenu: () => setShowExportMenu(true),
     exportAs: (format) => {
       // Behind its gate the slate's text is not here to export
       if (lockGateRef.current) { announceStatus(strings.writer.lock.exportLocked, 2500); return; }
@@ -1419,6 +1676,28 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
     setFocusMode: (mode) => setFocusMode(mode),
     // The next slate to open lands with its caret at the end
     requestCaretEnd: () => { caretRestoreRef.current = { end: true }; },
+    // The next slate to open lands with this stretch selected, in view
+    requestCaretAt: (offset, length = 0) => {
+      if (!(offset >= 0)) return;
+      caretRestoreRef.current = { anchor: offset, head: offset + length, reveal: true };
+    },
+    isRich: () => editorMode === 'wysiwyg',
+    // Text where the caret is, in either editor (the palette's sums and math)
+    insertText: (text) => {
+      if (editorMode === 'wysiwyg') { richEditorRef.current?.insert?.(text); return; }
+      const ta = textareaRef.current;
+      if (!ta) return;
+      const start = ta.selectionStart ?? content.length;
+      const end = ta.selectionEnd ?? start;
+      setContent(content.slice(0, start) + text + content.slice(end));
+      requestAnimationFrame(() => { ta.focus(); ta.setSelectionRange(start + text.length, start + text.length); });
+    },
+    // The caret at the end of the text, in either editor
+    focusEnd: () => {
+      const ta = textareaRef.current;
+      if (ta) { ta.setSelectionRange(ta.value.length, ta.value.length); ta.focus(); }
+      else richEditorRef.current?.focus();
+    },
     // Tags for the slate the next first save creates
     setPendingTags: (tags) => { pendingTagsRef.current = tags; },
   }));
@@ -1474,6 +1753,12 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
     e.currentTarget.releasePointerCapture?.(e.pointerId);
   };
 
+  const openAbout = () => {
+    if (inShell || window.matchMedia('(max-width: 767px), (pointer: coarse)').matches) {
+      document.activeElement?.blur?.();
+    }
+    setShowAboutModal(true);
+  };
   const closeAbout = () => withViewTransition(() => setShowAboutModal(false));
   // Escape closes whatever overlay is on top. The hook keeps a stack, so a
   // confirm layered over the collab panel dismisses only itself.
@@ -1569,7 +1854,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
   // Offline, or the network fell over mid-save: the edit stays on this
   // device and syncs later. A new slate gets a local number until then.
   // Collab slates persist through the relay and are not queued here.
-  const saveOffline = async (body) => {
+  const saveOffline = async (body, loud = true) => {
     if (!userId || collabDocKey || !body.encryptedContent) return false;
     if (currentSlate) {
       await queueOfflineSave(userId, currentSlate.slate_number, body, loadedSlateRef.current ? { data: loadedSlateRef.current } : null);
@@ -1587,9 +1872,15 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
     }
     lastSavedContentRef.current = JSON.stringify({ content });
     loadedHadTextRef.current = !!((content) || '').trim();
-    setHasUnsavedChanges(false);
-    localStorage.removeItem('justtype-draft');
-    setStatus(strings.writer.connectivity.savedLocally);
+    lineageRef.current = fingerprint(body.encryptedContent);
+    // Words typed since this save began are not in it: they stay unsaved
+    if (contentRef.current === content) setHasUnsavedChanges(false);
+    dropDraft();
+    // On the phone a standing status covers the dock: a save the owner asked
+    // for says a short word briefly (the list's device mark says where it
+    // is), autosaves stay quiet
+    if (!inShell) setStatus(strings.writer.connectivity.savedLocally);
+    else if (loud) announceStatus('saved', 2000);
     return true;
   };
 
@@ -1609,7 +1900,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
   const leaveGoneSlate = (n) => {
     deleteCachedSlate(userId, n).catch(() => {});
     forgetHistory(userId, n);
-    localStorage.removeItem('justtype-draft');
+    dropDraft();
     lastSavedContentRef.current = '';
     loadedSlateRef.current = null;
     setHasUnsavedChanges(false);
@@ -1646,10 +1937,13 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
     } finally {
       deletingRef.current = null;
     }
+    // Its queued edits have nowhere to go now
+    if (userId) withSlateSend(userId, n, () => deletePending(userId, n)).catch(() => {});
     leaveGoneSlate(n);
     announceStatus(strings.writer.status.deleted, 2000);
     return { deleted: true };
   };
+  useMacConfirm(showDeleteEmptyModal, () => setShowDeleteEmptyModal(false), { ...strings.writer.deleteEmpty, danger: true }, deleteCurrentSlate);
 
   // Saves run one at a time. A leave-save that arrives while the autosave
   // is in flight waits for it and then finds nothing left to send, instead
@@ -1663,9 +1957,36 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
     return p;
   };
 
+  // How long a save waits for the server before its text counts as saved on
+  // this device (the upload carries on), and the way a slate being left
+  // cuts that wait short
+  const UPLOAD_WAIT_MS = 1500;
+  const hurryRef = useRef(null);
+  const waitForUpload = async (uploaded) => {
+    let timer;
+    const outcome = await Promise.race([
+      uploaded,
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, UPLOAD_WAIT_MS, 'waited');
+        hurryRef.current = () => resolve('waited');
+      }),
+    ]);
+    clearTimeout(timer);
+    hurryRef.current = null;
+    return outcome;
+  };
+  // A save the person asked for, kept on this device while its upload
+  // carries on, says so (the phone keeps saveOffline's short word)
+  const announceSavedHere = () => {
+    if (inShell) announceStatus('saved', 2000);
+    else announceStatus(strings.writer.connectivity.savedLocally, 3000);
+  };
+
   // `explicit`: the user asked (cmd+s, the save button, the palette). It is
   // announced like a first save; the two-second autosave is not.
-  const saveSlateNow = async ({ explicit = false } = {}) => {
+  // `leaving`: the writer is moving off the slate. The save shows nothing
+  // and waits for nothing past this device.
+  const saveSlateNow = async ({ explicit = false, leaving = false } = {}) => {
     if (isShared) return null; // shared slates persist through the collab relay
     if (inTrashRef.current) return null; // read until restored
     if (lockGateRef.current) return null; // a shut lock shows no content to save
@@ -1679,14 +2000,25 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
     // Collab slates persist through the Yjs document, which lives on this
     // device too; the canonical blob catches up when the network is back
     if (collabDocKey && !isOnline()) {
-      setStatus(strings.writer.connectivity.savedLocally);
+      if (!inShell) setStatus(strings.writer.connectivity.savedLocally);
+      else if (explicit) announceStatus('saved', 2000);
       return null;
     }
+    // An existing private slate saves on this device first and uploads
+    // from there (saveHereFirst)
+    const hereFirst = Boolean(currentSlate && userId && !collabDocKey && !isLocalSlateNumber(currentSlate.slate_number));
 
     // Nothing changed since the last save (a queued leave-save behind an
     // autosave, or cmd+s twice): nothing to send
     if (currentSlate && JSON.stringify({ content }) === lastSavedContentRef.current) {
-      if (explicit) announceStatus('saved', 2000);
+      if (contentRef.current === content) setHasUnsavedChanges(false);
+      if (!explicit) return { unchanged: true, slate_number: currentSlate.slate_number };
+      // Asked for while the text is still on its way up: it goes now
+      const queued = hereFirst && isOnline() ? await getPendingFor(userId, currentSlate.slate_number).catch(() => null) : null;
+      if (queued) setStatus('saving...');
+      const outcome = queued ? await waitForUpload(uploadQueued(userId, currentSlate.slate_number)) : null;
+      if (outcome && !outcome.landed) announceSavedHere();
+      else announceStatus('saved', 2000);
       return { unchanged: true, slate_number: currentSlate.slate_number };
     }
 
@@ -1694,18 +2026,20 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
     // a word; the announcement keeps the slot
     const creating = !currentSlate;
     const loud = creating || explicit;
-    const quiet = !loud && announcingRef.current;
+    const quiet = leaving || (!loud && announcingRef.current);
     if (loud) setAnnouncingBoth(true);
     if (!quiet) setStatus('saving...');
 
     try {
       const { body, titleToSave, slateKey, contentKey } = await buildSavePayload();
       const method = currentSlate ? 'PUT' : 'POST';
-      // A version of this text, when one is due, rides on the save
+      // A version of this text, when one is due, rides on the save. It
+      // never waits on the network: versions not on this device yet are
+      // fetched for a later save.
       let checkpoint = null;
       if (currentSlate && userId && contentKey && !collabDocKey && !isLocalSlateNumber(currentSlate.slate_number)) {
         try {
-          checkpoint = await prepareCheckpoint({ userId, n: currentSlate.slate_number, text: content, key: contentKey, explicit });
+          checkpoint = await prepareCheckpoint({ userId, n: currentSlate.slate_number, text: content, key: contentKey, explicit, wait: false });
         } catch (err) { console.warn('history: no version taken', err); }
         if (checkpoint) body.history = checkpoint.history;
       }
@@ -1716,7 +2050,12 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
       if (currentSlate && loadedSlateRef.current?.updated_at) body.baseUpdatedAt = loadedSlateRef.current.updated_at;
       if (!currentSlate) body.clientRef = (newSlateRefRef.current ||= newLocalSlateNumber());
 
-      if ((!isOnline() || (currentSlate && isLocalSlateNumber(currentSlate.slate_number))) && await saveOffline(body)) { if (loud) holdAnnouncement(3000); return { local: true }; }
+      if ((!isOnline() || (currentSlate && isLocalSlateNumber(currentSlate.slate_number))) && await saveOffline(body, loud)) { if (loud && !inShell) holdAnnouncement(3000); return { local: true }; }
+
+      if (hereFirst && body.encryptedContent) {
+        const saved = await saveHereFirst(body, { text: content, title: titleToSave, slateKey, slateNumber: currentSlate.slate_number, checkpoint, explicit, creating, loud, quiet, leaving, stillOpen });
+        if (saved) return saved;
+      }
 
       const send = (payload) => fetch(url, {
         method,
@@ -1729,7 +2068,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
         response = await send(body);
       } catch (netErr) {
         reportNetworkFailure();
-        if (await saveOffline(body)) { if (loud) holdAnnouncement(3000); return { local: true }; }
+        if (await saveOffline(body, loud)) { if (loud && !inShell) holdAnnouncement(3000); return { local: true }; }
         throw netErr;
       }
 
@@ -1769,7 +2108,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
       // The server would not take it: the text is kept on this device and
       // the queued write retries when things are better
       if (!response.ok) {
-        if (await saveOffline(body)) { if (loud) holdAnnouncement(3000); return { local: true }; }
+        if (await saveOffline(body, loud)) { if (loud && !inShell) holdAnnouncement(3000); return { local: true }; }
         endAnnouncement();
         setStatus(saveFailedStatus());
         return null;
@@ -1822,69 +2161,15 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
         }
       }
 
-      // The user has moved on: the slate is saved, nothing else to show
-      if (!stillOpen()) { endAnnouncement(); return data; }
-
-      lastSavedContentRef.current = JSON.stringify({ content });
-
-      loadedHadTextRef.current = !!((content) || '').trim();
-      setHasUnsavedChanges(false);
-
-      // Keep any third-party shares of this slate in sync with the new content.
-      // (Not for collab slates — they cannot be app-shared.)
-      if (slateKey && !collabDocKey) {
-        const slateNumber = currentSlate ? currentSlate.slate_number : data.slate_number;
-        if (slateNumber != null) resyncSharedGrants(slateNumber, content, titleToSave, slateKey);
+      if (stillOpen()) {
+        lastSavedContentRef.current = JSON.stringify({ content });
+        loadedHadTextRef.current = !!((content) || '').trim();
+        if (sentBody.encryptedContent) lineageRef.current = fingerprint(sentBody.encryptedContent);
+        // Words typed while the save was out are not in it: they stay unsaved
+        if (contentRef.current === content) setHasUnsavedChanges(false);
       }
-
-      // Clear local draft since content is now saved to server
-      localStorage.removeItem('justtype-draft');
-
-      // Check if we should show support nudge (slate count is 3, 6, or 9)
-      if (data.slateCount && (data.slateCount === 3 || data.slateCount === 6 || data.slateCount === 9)) {
-        const nudgeKey = `support_nudge_shown_${data.slateCount}`;
-
-        // Only show if we haven't shown this nudge before and user is not a supporter
-        if (!localStorage.getItem(nudgeKey) && !supporterTier) {
-          setTimeout(() => {
-            setStatus(strings.nudges.support);
-            setNudgeShown(true);
-            localStorage.setItem(nudgeKey, 'true');
-
-            // Hide after 20 seconds
-            setTimeout(() => {
-              setStatus('ready');
-            }, 20000);
-          }, 10000); // 10 seconds after save
-        }
-      }
-
-      // A save you asked for, or the first one, gets its cue (autosave stays quiet)
-      if (explicit || creating) cue('save');
-
-      // Handle unpublishing due to edit
-      if (data.was_unpublished) {
-        setShareUrl(null);
-        setWasPublishedBeforeEdit(true);
-        setStatus(strings.writer.status.savedAsPrivate);
-        setTimeout(() => setStatus(strings.writer.status.privateDraft), 3000);
-        if (loud) holdAnnouncement(3000);
-      } else if (data.is_published && data.share_id) {
-        // System slates that stay published
-        setShareUrl(`${window.location.origin}/s/${data.share_id}`);
-        setStatus('saved');
-        setTimeout(() => setStatus(strings.writer.status.published), 2000);
-        if (loud) holdAnnouncement(2000);
-      } else if (creating && data.slate_number != null) {
-        announceStatus(strings.writer.status.savedAs(data.slate_number));
-      } else if (explicit) {
-        announceStatus('saved', 2000);
-      } else if (!quiet) {
-        setStatus('saved');
-        setTimeout(() => setStatus('ready'), 2000);
-      }
-
-      return data; // Return the saved slate data
+      const slateNumber = currentSlate ? currentSlate.slate_number : data.slate_number;
+      return finishSave({ data }, { text: content, title: titleToSave, slateKey, slateNumber, explicit, creating, loud, quiet, stillOpen });
     } catch (err) {
       endAnnouncement();
       setStatus(saveFailedStatus());
@@ -1892,6 +2177,337 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
       return null;
     }
   };
+
+  // An existing private slate saves on this device first (see "uploads" in
+  // offlineSync.js): the body goes into the queue and up from there, and the
+  // save waits for the server only UPLOAD_WAIT_MS, or not at all when
+  // leaving. Past that the text counts as saved here, the upload carries on,
+  // and what it brings back is applied when it lands. Null when the device
+  // store would not take the body: the save goes straight to the network.
+  //
+  //   answer within the wait     -> saved, announced as always
+  //   no answer yet, or leaving  -> saved on this device; the landing is
+  //                                 applied quietly when it comes (versions,
+  //                                 app copies, the slate's state)
+  //   refused                    -> saved on this device; the queue retries
+  const saveHereFirst = async (body, saved) => {
+    const { text, slateNumber, loud, quiet, leaving, stillOpen } = saved;
+    const baseAtStart = loadedSlateRef.current;
+    let queued;
+    try {
+      queued = await saveAndUpload(userId, slateNumber, body, () => (stillOpen() ? loadedSlateRef.current : baseAtStart), (stillOpen() && lineageRef.current) || undefined);
+    } catch (err) {
+      console.warn('save: the device queue refused it', err);
+      return null;
+    }
+    if (stillOpen()) {
+      lastSavedContentRef.current = JSON.stringify({ content: text });
+      loadedHadTextRef.current = !!text.trim();
+      lineageRef.current = fingerprint(body.encryptedContent);
+      dropDraft();
+    }
+    const outcome = leaving ? 'waited' : await waitForUpload(queued.uploaded);
+    // Only what the editor still holds exactly is saved; words typed since
+    // go with the next save
+    if (stillOpen() && contentRef.current === text) setHasUnsavedChanges(false);
+    if (outcome?.landed) return finishSave(outcome, saved);
+    if (outcome === 'waited') queued.uploaded.then((late) => { if (late?.landed) finishSave(late, { ...saved, late: true }); });
+    const kept = { local: true, slate_number: slateNumber };
+    if (leaving) return kept;
+    if (!stillOpen()) { endAnnouncement(); return kept; }
+    const settleStatus = () => setStatus((prev) => (prev === 'saving...' ? 'ready' : prev));
+    if (outcome === 'waited') {
+      // Still on its way: a save the person asked for says where the text
+      // is, an autosave says nothing
+      if (loud) announceSavedHere();
+      else if (!quiet) settleStatus();
+    } else {
+      // Refused, or the network failed after all: said as saveOffline says it
+      if (!inShell) setStatus(strings.writer.connectivity.savedLocally);
+      else if (loud) announceStatus('saved', 2000);
+      else if (!quiet) settleStatus();
+      if (loud && !inShell) holdAnnouncement(3000);
+    }
+    return kept;
+  };
+
+  // What follows a save the server took: the version that rode on it, app
+  // copies, the page's state and the announcement. `late`: it landed after
+  // the save had stopped waiting for it, so it changes state and says
+  // nothing about saving.
+  const finishSave = (outcome, { text, title, slateKey, slateNumber, checkpoint = null, explicit, creating, loud, quiet, stillOpen, late = false }) => {
+    const data = outcome.data || {};
+    // Only a version the server kept (a 413 sends the text without it)
+    if (checkpoint && outcome.history) commitHistory(userId, slateNumber, checkpoint.entries, checkpoint.blob);
+    // The merged text reached the editor with its sync event
+    if (outcome.merged) {
+      if (!late && stillOpen() && loud) holdAnnouncement(4000);
+      else if (!late && !stillOpen()) endAnnouncement();
+      return data;
+    }
+
+    // Keep any third-party shares of this slate in sync with the new content.
+    // (Not for collab slates, which cannot be app-shared, nor when the server
+    // says nothing holds a copy.)
+    if (slateKey && !collabDocKey && slateNumber != null && data.has_grants !== false) resyncSharedGrants(slateNumber, text, title, slateKey);
+
+    // The user has moved on: the slate is saved, nothing else to show
+    if (!stillOpen()) { if (!late) endAnnouncement(); return data; }
+
+    // Clear local draft since content is now saved to server. A late
+    // landing may come after this writer is gone: the draft it would drop
+    // is another page's by then (this one's went when the text was queued).
+    if (!late) dropDraft();
+
+    // Check if we should show support nudge (slate count is 3, 6, or 9)
+    if (!late && data.slateCount && (data.slateCount === 3 || data.slateCount === 6 || data.slateCount === 9)) {
+      const nudgeKey = `support_nudge_shown_${data.slateCount}`;
+
+      // Only show if we haven't shown this nudge before and user is not a supporter
+      if (!localStorage.getItem(nudgeKey) && !supporterTier) {
+        setTimeout(() => {
+          setStatus(strings.nudges.support);
+          setNudgeShown(true);
+          localStorage.setItem(nudgeKey, 'true');
+
+          // Hide after 20 seconds
+          setTimeout(() => {
+            setStatus('ready');
+          }, 20000);
+        }, 10000); // 10 seconds after save
+      }
+    }
+
+    // A save you asked for, or the first one, gets its cue (autosave stays quiet)
+    if (!late && (explicit || creating)) cue('save');
+
+    // Handle unpublishing due to edit
+    if (data.was_unpublished) {
+      setShareUrl(null);
+      setWasPublishedBeforeEdit(true);
+      setStatus(strings.writer.status.savedAsPrivate);
+      setTimeout(() => setStatus(strings.writer.status.privateDraft), 3000);
+      if (loud && !late) holdAnnouncement(3000);
+    } else if (data.is_published && data.share_id) {
+      // System slates that stay published
+      setShareUrl(`${PUBLIC_URL}/s/${data.share_id}`);
+      if (late) return data;
+      setStatus('saved');
+      setTimeout(() => setStatus(strings.writer.status.published), 2000);
+      if (loud) holdAnnouncement(2000);
+    } else if (late) {
+      return data;
+    } else if (creating && data.slate_number != null) {
+      announceStatus('saved', 2000);
+    } else if (explicit) {
+      announceStatus('saved', 2000);
+    } else if (!quiet) {
+      setStatus('saved');
+      setTimeout(() => setStatus('ready'), 2000);
+    }
+
+    return data; // Return the saved slate data
+  };
+
+  // The file this tab has open (macFile.js), read when the writer opens on
+  // it and each time it comes back to it. A version kept on this Mac from a
+  // tab that closed with cards open comes back with them (merged again with
+  // the file when the file moved on since). Letting the file go empties
+  // the writer.
+  const fileHandle = fileDoc?.handle ?? null;
+  const shownFileRef = useRef(null);
+  useEffect(() => {
+    const was = shownFileRef.current;
+    shownFileRef.current = fileHandle;
+    if (!fileHandle) {
+      if (!was) return undefined;
+      fileBaseRef.current = null;
+      fileGoneRef.current = false;
+      fileHeldRef.current = false;
+      setFileName('');
+      setFileFrom(null);
+      setContent('');
+      contentRef.current = '';
+      setTitle('');
+      lastSavedContentRef.current = '';
+      setHasUnsavedChanges(false);
+      setEditorModeState(draftMode());
+      setStatus('ready');
+      return undefined;
+    }
+    let cancelled = false;
+    fileRead(fileHandle).then((r) => {
+      if (cancelled || !r) return;
+      setFileName(r.name || '');
+      if (r.from) setFileFrom(r.from);
+      setTitle('');
+      setEditorModeState(richFile(r.name) ? 'wysiwyg' : 'plain');
+      fileHeldRef.current = Boolean(r.held);
+      if (r.gone) {
+        // Gone while the writer was elsewhere: what was kept here stays on screen
+        fileGoneRef.current = true;
+        if (r.held?.text) { setContent(r.held.text); contentRef.current = r.held.text; setHasUnsavedChanges(true); }
+        setStatus(strings.writer.file.gone);
+        return;
+      }
+      const disk = r.text ?? '';
+      fileGoneRef.current = false;
+      fileBaseRef.current = { version: r.version, text: disk };
+      let text = disk;
+      if (r.held?.text != null) {
+        text = r.held.base === r.version ? r.held.text : mergeTexts(r.held.baseText ?? disk, r.held.text, disk).text;
+      }
+      setContent(text);
+      contentRef.current = text;
+      lastSavedContentRef.current = JSON.stringify({ content: disk });
+      setHasUnsavedChanges(text !== disk);
+      setContentFadeKey((k) => k + 1);
+      const open = findConflicts(text).length;
+      setStatus(open ? strings.writer.connectivity.conflicts(open) : 'ready');
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [fileHandle]);
+
+  // New text from elsewhere, the caret kept where it was (as near as the
+  // new text allows)
+  const replaceKeepingCaret = (next) => {
+    if (editorMode === 'wysiwyg') {
+      const sel = richEditorRef.current?.getSelection?.();
+      if (sel) richEditorRef.current?.setNextSelection?.(sel);
+    } else if (textareaRef.current) {
+      const ta = textareaRef.current;
+      const a = ta.selectionStart;
+      const b = ta.selectionEnd;
+      requestAnimationFrame(() => { const n = ta.value.length; ta.setSelectionRange(Math.min(a, n), Math.min(b, n)); });
+    }
+    setContent(next);
+    contentRef.current = next;
+  };
+  const saidMerged = () => {
+    setStatus(strings.writer.connectivity.merged);
+    setTimeout(() => setStatus((s) => (s === strings.writer.connectivity.merged ? 'ready' : s)), 4000);
+  };
+
+  // Saves into the file run one at a time (changes from elsewhere wait in
+  // the same line), each with the text as it was when it was asked for.
+  // The file is written only while it is still the version these edits
+  // started from. When another app wrote it since, the two are merged
+  // (mergeText.js) and the merge is written; where both changed the same
+  // words the cards show and nothing is written until they are chosen.
+  // Leaving with cards open, or with the file gone, the text is kept on
+  // this Mac and comes back when the file opens again.
+  const fileChainRef = useRef(Promise.resolve());
+  const inFileLine = (run) => {
+    const p = fileChainRef.current.then(run, run);
+    fileChainRef.current = p.catch(() => {});
+    return p;
+  };
+  const saveFile = (opts = {}) => {
+    const text = contentRef.current;
+    return inFileLine(() => saveFileNow(text, fileBaseRef.current, opts));
+  };
+  const keepFileHere = async (handle, text, base) => {
+    try { await fileHold(handle, text, base?.version ?? '', base?.text ?? ''); } catch { /* the tab's file is let go */ }
+  };
+  // `base`: the file these edits started from, { version, text }
+  const saveFileNow = async (text, base, { explicit = false, leaving = false, tries = 0 } = {}) => {
+    const handle = fileDoc?.handle;
+    if (!handle) return null;
+    if (fileGoneRef.current) {
+      if (leaving && text.trim()) await keepFileHere(handle, text, base);
+      return null;
+    }
+    if (!base) return null;
+    const open = findConflicts(text).length;
+    if (open) {
+      if (leaving) await keepFileHere(handle, text, base);
+      else if (explicit) setStatus(strings.writer.connectivity.conflicts(open));
+      return null;
+    }
+    // Still the writer's file: once it is let go, nothing on screen is its
+    const stillHere = () => fileBaseRef.current != null && shownFileRef.current === handle;
+    if (text === base.text && !fileHeldRef.current) {
+      if (stillHere() && contentRef.current === text) setHasUnsavedChanges(false);
+      if (explicit) announceStatus('saved', 2000);
+      return { saved: true };
+    }
+    let r = null;
+    try { r = await fileSave(handle, text, base.version); } catch { r = null; }
+    if (r?.saved) {
+      if (!stillHere()) return r;
+      fileHeldRef.current = false;
+      fileBaseRef.current = { version: r.version, text };
+      lastSavedContentRef.current = JSON.stringify({ content: text });
+      if (contentRef.current === text) setHasUnsavedChanges(false);
+      setStatus((st) => (/\bto resolve$/.test(st) ? 'ready' : st));
+      if (explicit) { announceStatus('saved', 2000); cue('save'); }
+      return r;
+    }
+    if (r?.conflict) {
+      // Another app wrote the file since: its version and the words here, merged
+      const here = stillHere();
+      const theirs = r.text ?? '';
+      const merged = mergeTexts(base.text, here && !leaving ? contentRef.current : text, theirs);
+      const next = { version: r.version, text: theirs };
+      if (here) {
+        fileBaseRef.current = next;
+        lastSavedContentRef.current = JSON.stringify({ content: theirs });
+        replaceKeepingCaret(merged.text);
+        setHasUnsavedChanges(merged.text !== theirs);
+      }
+      if (merged.conflicts || tries > 2) {
+        if (leaving) await keepFileHere(handle, merged.text, next);
+        if (here) setStatus(strings.writer.connectivity.conflicts(Math.max(1, merged.conflicts)));
+        return null;
+      }
+      if (here) saidMerged();
+      return saveFileNow(merged.text, next, { explicit, leaving, tries: tries + 1 });
+    }
+    if (r?.gone) {
+      if (stillHere()) { fileGoneRef.current = true; setStatus(strings.writer.file.gone); }
+      if (leaving && text.trim()) await keepFileHere(handle, text, base);
+      return null;
+    }
+    // The file would not take it (its permissions, a full disk): the words
+    // stay here, and on this Mac if the writer is leaving
+    if (leaving) await keepFileHere(handle, text, base);
+    if (stillHere()) { endAnnouncement(); setStatus(strings.errors.saveFailed); }
+    return null;
+  };
+
+  // Another app changed the file (FILE_CHANGED): with nothing unsaved here
+  // the writer shows the new text; with words here the two are merged as a
+  // save merges them. Moved, the tab takes the new name; gone, nothing more
+  // is written to it, and back, it picks up again.
+  const fileChanged = (change) => inFileLine(() => {
+    if (!fileDoc || !change) return;
+    if (change.name) setFileName(change.name);
+    if (change.gone === true) {
+      fileGoneRef.current = true;
+      setStatus(strings.writer.file.gone);
+      return;
+    }
+    if (change.gone === false) {
+      fileGoneRef.current = false;
+      setStatus((s) => (s === strings.writer.file.gone ? 'ready' : s));
+    }
+    const base = fileBaseRef.current;
+    if (change.text == null || !base || change.version === base.version) return;
+    const theirs = change.text;
+    const mine = contentRef.current;
+    fileBaseRef.current = { version: change.version, text: theirs };
+    lastSavedContentRef.current = JSON.stringify({ content: theirs });
+    if (mine === base.text) {
+      replaceKeepingCaret(theirs);
+      setHasUnsavedChanges(false);
+      return;
+    }
+    const merged = mergeTexts(base.text, mine, theirs);
+    replaceKeepingCaret(merged.text);
+    setHasUnsavedChanges(merged.text !== theirs);
+    if (merged.conflicts) setStatus(strings.writer.connectivity.conflicts(merged.conflicts));
+    else saidMerged();
+  });
 
   // The link as the panel sees it
   const shareState = () => ({
@@ -1949,6 +2565,9 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
         const savedSlate = await saveSlate();
         if (!savedSlate) return;
       }
+      // A save still on its way up would land after the link and take the
+      // slate private again
+      if (userId) await uploadSettled(userId, currentSlate.slate_number);
       const master = userId ? await getSlateKey(userId) : null;
       const firstLine = content.split('\n')[0].trim().replace(/^#{1,6}\s+/, '') || 'untitled slate';
       const titleKey = collabDocKey || master;
@@ -2062,7 +2681,12 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
   };
 
   const exportToTxt = () => {
-    const blob = new Blob([content], { type: 'text/plain' });
+    if (canNativeMenu) {
+      setShowSaveMenu(false);
+      nativeExportText(unlinkSlates(content), `${title || 'slate'}.txt`).catch(() => announceStatus('export failed', 2500));
+      return;
+    }
+    const blob = new Blob([unlinkSlates(content)], { type: 'text/plain' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -2076,7 +2700,13 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
 
   const exportToMarkdown = () => {
     const f = slateFactsRef.current || {};
-    const blob = new Blob([markdownOf({ title, text: content, created: f.created_at, updated: f.updated_at, tags: f.tags || [] }, frontMatter)], { type: 'text/markdown' });
+    const markdown = markdownOf({ title, text: unlinkSlates(content), created: f.created_at, updated: f.updated_at, tags: f.tags || [] }, frontMatter);
+    if (canNativeMenu) {
+      setShowSaveMenu(false);
+      nativeExportText(markdown, `${title || 'slate'}.md`).catch(() => announceStatus('export failed', 2500));
+      return;
+    }
+    const blob = new Blob([markdown], { type: 'text/markdown' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -2090,7 +2720,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
 
   const exportToHtml = () => {
     const escapeHtml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    const html = `<!DOCTYPE html>\n<html>\n<head>\n<meta charset="utf-8">\n<title>${escapeHtml(title || 'slate')}</title>\n<style>body{font-family:monospace;max-width:800px;margin:0 auto;padding:40px;line-height:1.6}pre{white-space:pre-wrap;word-wrap:break-word}</style>\n</head>\n<body>\n<pre>${escapeHtml(content)}</pre>\n</body>\n</html>`;
+    const html = `<!DOCTYPE html>\n<html>\n<head>\n<meta charset="utf-8">\n<title>${escapeHtml(title || 'slate')}</title>\n<style>body{font-family:monospace;max-width:800px;margin:0 auto;padding:40px;line-height:1.6}pre{white-space:pre-wrap;word-wrap:break-word}</style>\n</head>\n<body>\n<pre>${escapeHtml(unlinkSlates(content))}</pre>\n</body>\n</html>`;
     const blob = new Blob([html], { type: 'text/html' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -2130,7 +2760,13 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
         await new Promise(r => setTimeout(r, 50));
       }
       await document.fonts?.ready;
-      if (!cancelled) window.print();
+      if (!cancelled) {
+        if (canNativeMenu) {
+          try { await nativeExportPDF(`${title || 'slate'}.pdf`); }
+          catch { announceStatus('export failed', 2500); }
+          finally { done(); }
+        } else window.print();
+      }
     })();
     return () => {
       cancelled = true;
@@ -2181,31 +2817,32 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
     URL.revokeObjectURL(url);
   };
 
+  const importThemeText = (text) => {
+    try {
+      const json = JSON.parse(text);
+      const result = addCustomTheme(json);
+      if (result.success) {
+        setTheme(json.id);
+        setThemeImportError(null);
+        setShowThemePicker(false);
+        // Sync custom themes and selected theme to server
+        if (token) {
+          syncCustomThemesToServer();
+          syncThemeToServer(json.id);
+        }
+      } else {
+        setThemeImportError(result.errors.join(', '));
+      }
+    } catch (err) {
+      setThemeImportError('invalid json file');
+    }
+  };
+
   const handleThemeImport = (event) => {
     const file = event.target.files?.[0];
     if (!file) return;
-
     const reader = new FileReader();
-    reader.onload = (e) => {
-      try {
-        const json = JSON.parse(e.target.result);
-        const result = addCustomTheme(json);
-        if (result.success) {
-          setTheme(json.id);
-          setThemeImportError(null);
-          setShowThemePicker(false);
-          // Sync custom themes and selected theme to server
-          if (token) {
-            syncCustomThemesToServer();
-            syncThemeToServer(json.id);
-          }
-        } else {
-          setThemeImportError(result.errors.join(', '));
-        }
-      } catch (err) {
-        setThemeImportError('invalid json file');
-      }
-    };
+    reader.onload = (e) => importThemeText(e.target.result);
     reader.readAsText(file);
     // Reset input so same file can be selected again
     event.target.value = '';
@@ -2276,6 +2913,71 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
       if (token) syncCustomThemesToServer();
     }
   };
+
+  // On the Mac the theme menu is the system's own (glass on macOS 26) with
+  // the same rows: a custom theme opens its own few, the catalog opens its
+  // themes, and the row under the pointer is shown on the page before it is
+  // picked, as here. Importing asks through the Mac's open panel.
+  const openMacThemeMenu = async (anchor) => {
+    const t = strings.writer.themeCatalog;
+    let entries = catalog;
+    if (entries === null) {
+      entries = await Promise.race([fetchCatalog().catch(() => []), new Promise((r) => setTimeout(() => r(null), 800))]);
+      if (entries) setCatalog(entries);
+    }
+    if (token) myThemeStates().then(setThemeStates).catch(() => {});
+    const custom = getThemeIds().filter((id) => isCustomTheme(id));
+    const items = [
+      ...Object.keys(builtInThemes).filter((id) => !hiddenThemes.includes(id)).map((id) => ({ id: `theme:${id}`, label: id, checked: theme === id })),
+      { inline: true, children: custom.map((id) => {
+        const link = themeSlate(id);
+        const state = link ? themeStates[link.slateNumber] : null;
+        return { id: `theme:${id}`, label: id, checked: theme === id, children: [
+          { id: `theme:${id}`, label: id, checked: theme === id },
+          ...(state?.status ? [{ id: 'state', label: `${t[state.status]}${state.note ? ` · ${state.note}` : ''}`, disabled: true }] : []),
+          token ? { id: `publish:${id}`, label: state?.status ? t.resubmit : t.publish } : { id: 'login', label: t.loginToPublish, disabled: true },
+          ...(token && state?.status ? [{ id: `withdraw:${id}`, label: t.withdraw }] : []),
+          { id: `delete:${id}`, label: t.delete, danger: true },
+        ] };
+      }) },
+      { inline: true, children: [
+        { id: 'catalog', label: t.browse, children: entries === null ? [{ id: 'loading', label: t.loading, disabled: true }]
+          : entries.length ? entries.map((e) => ({ id: `catalog:${e.shareId}`, label: `${e.name}  ${t.by(e.author)}` }))
+          : [{ id: 'empty', label: t.empty, disabled: true }] },
+        { id: 'import', label: 'import json', symbol: 'plus' },
+        { id: 'example', label: 'example.json', symbol: 'arrow.down' },
+      ] },
+    ];
+    const entryOf = (shareId) => (entries || []).find((e) => e.shareId === shareId);
+    window.__jtMenuPreview = (id) => {
+      const [kind, key] = (id || '').split(/:(.*)/s);
+      if (kind === 'theme') setPreviewTheme(key);
+      else if (kind === 'catalog' && entryOf(key)) setPreviewTheme(entryOf(key));
+      else if (!id) setPreviewTheme(null);
+    };
+    const picked = await nativeMenu(anchor, items, { preview: true });
+    delete window.__jtMenuPreview;
+    setPreviewTheme(null);
+    const [kind, key] = (picked || '').split(/:(.*)/s);
+    if (kind === 'theme') selectTheme(key);
+    else if (kind === 'catalog' && entryOf(key)) handleUseCatalogTheme(entryOf(key));
+    else if (kind === 'publish') handlePublishTheme(key);
+    else if (kind === 'withdraw') handleWithdrawTheme(key);
+    else if (kind === 'delete') handleDeleteTheme(key);
+    else if (kind === 'example') downloadExampleTheme();
+    else if (kind === 'import') {
+      const file = await nativeOpenText(['json']);
+      if (file) importThemeText(file.text);
+    }
+  };
+
+  // With no popover on the Mac to hold it, an import or publish that failed
+  // says so in the Mac's own alert
+  useEffect(() => {
+    if (!inMac || !themeImportError) return;
+    window.alert(themeImportError);
+    setThemeImportError(null);
+  }, [themeImportError]);
 
   const cyclePunto = () => {
     setPunto(nextPunto(punto));
@@ -2533,13 +3235,23 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
   const rekeyForLock = async (lockOn, { secret = null, recoveryKey = null, docKey = null } = {}) => {
     const slateKey = userId ? await getSlateKey(userId) : null;
     if (!slateKey || !currentSlate) return;
-    const { body, data, docKey: key } = await saveLockChange({
-      userId, slateNumber: currentSlate.slate_number, content, masterKey: slateKey, lockOn, secret, recoveryKey, docKey,
+    const n = currentSlate.slate_number;
+    // Between uploads of this slate: one on its way lands first, and a body
+    // still waiting in the queue goes, since the lock change carries the
+    // editor's text as it is now under the new key
+    const { body, data, docKey: key } = await withSlateSend(userId, n, async () => {
+      const change = await saveLockChange({
+        userId, slateNumber: n, content, masterKey: slateKey, lockOn, secret, recoveryKey, docKey,
+      });
+      if (!change.data?.queued) await deletePending(userId, n);
+      return change;
     });
     loadedSlateRef.current = { updated_at: data.updated_at ?? null, encryptedContent: body.encryptedContent };
+    lineageRef.current = fingerprint(body.encryptedContent);
     lastSavedContentRef.current = JSON.stringify({ content });
     loadedHadTextRef.current = !!((content) || '').trim();
-    setHasUnsavedChanges(false);
+    // Words typed while the lock was changing are not in it: they stay unsaved
+    if (contentRef.current === content) setHasUnsavedChanges(false);
     setLockDocKey(key);
     setIsLocked(lockOn);
     lockedSlateRef.current = lockOn ? currentSlate.slate_number : null;
@@ -2569,20 +3281,68 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
   const handleLockPromptSubmit = async ({ secret, login }) => {
     let recoveryKey = lockPrompt?.recoveryKey || null;
     if (login) recoveryKey = await ensureLockRecovery({ login, info: lockPrompt?.info || null });
+    const n = currentSlate?.slate_number;
     setLockPrompt(null);
     await onSaveChain(() => rekeyForLock(true, { secret, recoveryKey }));
+    if (n) askDeviceUnlock(n, secret);
   };
   // The gate on a locked slate: open it with its secret, then load it again
-  const handleLockGateSubmit = async ({ secret }) => {
+  const handleLockGateSubmit = async ({ secret, typed = true, settle }) => {
     const gate = lockGateRef.current;
     if (!gate) return;
     await unlockSlate(gate.id, secret, gate.slate);
+    // The secret fits: the gate's stars drift apart before the slate arrives
+    await settle?.();
     lockGateRef.current = null;
     setLockGate(null);
     await loadSlate(gate.id);
+    if (typed) askDeviceUnlock(gate.id, secret);
   };
-  // Forgot it: a small modal takes the password (or the pin, or the phrase);
-  // what it opens is the doc key, and the lock comes off the slate
+  // The first lock set or opened on this phone asks, once, whether face id
+  // (or touch id) may open locked slates here (account > security keeps it)
+  const [deviceAsk, setDeviceAsk] = useState(null); // { word, slateNumber, secret }
+  const askDeviceUnlock = async (slateNumber, secret) => {
+    if (deviceUnlockAsked()) return;
+    const kind = await biometry();
+    if (kind === 'none') return;
+    setDeviceAsk({ word: strings.writer.lock.device[kind], slateNumber, secret });
+  };
+  const answerDeviceAsk = async (yes) => {
+    const ask = deviceAsk;
+    setDeviceAsk(null);
+    if (!ask) return;
+    if (!yes) { turnOffDeviceUnlock(); return; }
+    if (await turnOnDeviceUnlock(strings.writer.lock.deviceTurnOnReason)) rememberSecret(ask.slateNumber, ask.secret);
+    else turnOffDeviceUnlock();
+  };
+  // On the phone, face id (or touch id) can type the gate's secret when this
+  // phone holds a copy of it (src/deviceUnlock.js)
+  const [gateDevice, setGateDevice] = useState(null);
+  useEffect(() => {
+    setGateDevice(null);
+    if (!lockGate) return undefined;
+    let live = true;
+    Promise.all([biometry(), hasSecret(lockGate.id)]).then(([kind, has]) => {
+      if (live && has && kind !== 'none') setGateDevice(strings.writer.lock.device[kind]);
+    });
+    return () => { live = false; };
+  }, [lockGate?.id]);
+  const handleLockGateDevice = async () => {
+    const gate = lockGateRef.current;
+    if (!gate) return;
+    const secret = await readSecret(gate.id, strings.writer.lock.deviceReason);
+    if (!secret) return;
+    try {
+      await handleLockGateSubmit({ secret, typed: false });
+    } catch (err) {
+      // The secret was changed elsewhere: the copy goes, typing is the way in
+      if (err?.message === 'wrong') { forgetSecret(gate.id); setGateDevice(null); }
+      throw err;
+    }
+  };
+  // Forgot it: the gate's column asks for the password (or the pin, or the
+  // phrase) in place; what it opens is the doc key, and the lock comes off
+  // the slate
   const [lockRecover, setLockRecover] = useState(null); // { ways, info }
   const handleLockForgot = async () => {
     const gate = lockGateRef.current;
@@ -2592,7 +3352,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
       setLockRecover({ ways: recoveryWaysFor(gate.slate, info), info });
     } catch { announceStatus(strings.writer.lock.failed, 2500); }
   };
-  const handleLockGateRecover = async ({ via }) => {
+  const handleLockGateRecover = async ({ via, settle }) => {
     const gate = lockGateRef.current;
     if (!gate) return;
     const info = lockRecover?.info || await fetchLockRecovery(userId);
@@ -2600,6 +3360,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
     const slateKey = await getSlateKey(userId);
     const text = gate.slate.encryptedContent ? await decryptContent(gate.slate.encryptedContent, docKey) : '';
     await saveLockChange({ userId, slateNumber: gate.id, content: text, masterKey: slateKey, lockOn: false, baseUpdatedAt: gate.slate.updated_at ?? null });
+    await settle?.();
     setLockRecover(null);
     lockGateRef.current = null;
     setLockGate(null);
@@ -2641,6 +3402,34 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
   // text in the editor and saves it like any edit, after the text on screen
   // became a version itself.
   const historyKey = async () => lockDocKey || (userId ? await getSlateKey(userId) : null);
+  // Editing has begun: the slate's versions come now, so the save that is
+  // due to carry one has them without waiting on the network
+  useEffect(() => {
+    const n = currentSlate?.slate_number;
+    if (!hasUnsavedChanges || !userId || n == null || isShared || collabDocKey || isLocalSlateNumber(n)) return;
+    historyKey().then((key) => warmHistory(userId, n, key)).catch(() => {});
+  }, [hasUnsavedChanges, currentSlate?.slate_number]);
+  // Conflict blocks in a plain slate get the rich editor's cards above the
+  // text (PlainConflicts); the rich editor draws them in place itself
+  const plainEditorShown = !(lockGate || lockPrompt) && !(collabDocKey && collabSlateDbId) && editorMode !== 'wysiwyg';
+  const plainConflicts = useMemo(
+    () => (plainEditorShown && !inTrash ? findConflicts(content) : []),
+    [plainEditorShown, inTrash, content]
+  );
+  // A card's choice replaces its block through the editing command, so it is
+  // one undo step like any typing, and the caret lands after it
+  const resolvePlainConflict = (c, text) => {
+    const ta = textareaRef.current;
+    if (!ta) return;
+    ta.focus();
+    ta.setSelectionRange(c.from, c.to);
+    const done = document.execCommand?.(text ? 'insertText' : 'delete', false, text);
+    if (!done) {
+      const next = ta.value.slice(0, c.from) + text + ta.value.slice(c.to);
+      setContent(next);
+      requestAnimationFrame(() => ta.setSelectionRange(c.from + text.length, c.from + text.length));
+    }
+  };
   const historySource = useMemo(() => {
     const n = currentSlate?.slate_number;
     const rows = (entries) => [...entries].reverse().map(e => ({ id: e.id, created_at: Math.floor(e.at / 1000), label: e.label || null }));
@@ -2683,7 +3472,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
   // The settings row renders from one control model (see SettingsRow.jsx)
   const stripControls = {
     device: [
-      { id: 'theme', icon: SunIcon, label: 'theme', kind: 'menu', value: theme, options: getThemeIds(), onSet: selectTheme, onOpen: (e) => { anchorPopover(e); toggleTheme(); } },
+      { id: 'theme', icon: SunIcon, label: 'theme', kind: 'menu', value: theme, options: getThemeIds(), onSet: selectTheme, onOpen: (e) => { if (inMac) { openMacThemeMenu(e.currentTarget); return; } anchorPopover(e); toggleTheme(); } },
       { id: 'size', icon: SizeIcon, label: 'size', kind: 'cycle', value: punto, options: PUNTO_SIZES, onCycle: cyclePunto, onSet: setPunto },
       { id: 'focus', icon: EyeIcon, label: 'focus', kind: 'cycle', value: focusMode === 'auto' ? 'smart' : focusMode, options: ['off', 'on', 'smart'], onCycle: cycleFocus, onSet: (v) => setFocusMode(v === 'smart' ? 'auto' : v) },
       { id: 'counter', icon: HashIcon, label: 'counter', kind: 'toggle', value: showCounter ? 'on' : 'off', onCycle: () => setShowCounter(!showCounter), onSet: (v) => setShowCounter(v === 'on') },
@@ -2692,12 +3481,113 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
       { id: 'editor', icon: PenIcon, label: 'editor', kind: 'cycle', value: strings.writer.editorMode.value(editorMode), options: ['plain', 'rich'], onCycle: toggleEditorMode, onSet: (v) => setEditorMode(v === 'rich' ? 'wysiwyg' : 'plain'), pulse: highlightNew },
     ].filter(Boolean),
     actions: [
-      token && { id: 'collab', icon: PeopleIcon, label: strings.collab.menuButton, kind: 'action', onClick: () => { setSharePanel(false); openCollab('people'); }, active: !!collabDocKey, pulse: highlightNew },
-      canHistory && { id: 'history', icon: ClockIcon, label: strings.collab.history.button, kind: 'action', onClick: () => setCollabPanel('history') },
-      token && !isShared && { id: 'share', icon: LinkIcon, label: 'share', kind: 'action', onClick: () => { setCollabPanel(null); setSharePanel(true); }, active: !!shareUrl, activeColor: 'rgb(96 165 250)' },
+      // A collab slate's history is a tab of the collab panel: one button opens both
+      token && !inFile && { id: 'collab', icon: PeopleIcon, label: collabDocKey && canHistory ? strings.collab.menuButtonHistory : strings.collab.menuButton, wide: !!(collabDocKey && canHistory), kind: 'action', onClick: () => { setSharePanel(false); openCollab('people'); }, active: !!collabDocKey, pulse: highlightNew },
+      canHistory && !(token && collabDocKey) && { id: 'history', icon: ClockIcon, label: strings.collab.history.button, kind: 'action', onClick: () => setCollabPanel('history') },
+      token && !isShared && !inFile && { id: 'share', icon: LinkIcon, label: 'share', kind: 'action', onClick: () => { setCollabPanel(null); setSharePanel(true); }, active: !!shareUrl, activeColor: 'rgb(96 165 250)' },
     ].filter(Boolean),
   };
 
+  // In the iOS shell the pill is the phone's own (ShellPillPlugin): it shows
+  // count and opens the native action panel. Settings carry their choices
+  // and current selection; the phone lays them out behind a disclosure.
+  // The page keeps the panel current and acts on what is picked.
+  const shellMenuItems = () => {
+    const pick = (c) => {
+      const options = c.options || ['on', 'off'];
+      const name = (o) => (c.id === 'theme' ? (getTheme(o)?.name || o) : o);
+      return { id: `set:${c.id}`, label: c.label, selector: true, children: options.map((o) => ({ id: `set:${c.id}:${o}`, label: name(o), checked: o === c.value })) };
+    };
+    return [
+      { inline: true, children: [
+        ...[...stripControls.device, ...stripControls.slate].filter((c) => c.id !== 'focus' && c.id !== 'size').map(pick),
+      ] },
+      { inline: true, children: [
+        { id: 'save', label: isShared ? strings.writer.buttons.export : strings.writer.buttons.save },
+        // A public slate edited since: its page catches up from here
+        ...(token && !isShared && wasPublishedBeforeEdit ? [{ id: 'share:sync', label: strings.writer.mobile.sync }] : []),
+        // Public or private lives in the share panel; share wears its colour while a link is out
+        ...stripControls.actions.map((c) => ({ id: `act:${c.id}`, label: c.label, ...(c.wide ? { wide: true } : {}), ...(c.active && c.activeColor ? { on: true } : {}) })),
+        // Keep the native action grid stable before a slate has history.
+        ...(!canHistory && token && !inFile ? [{
+          id: 'act:history', label: strings.collab.history.button, disabled: true,
+          hint: !currentSlate ? 'Save this slate to use history.'
+            : isShared ? 'History is only available for your own slates.'
+              : lockGate ? 'Unlock this slate to use history.'
+                : isLocalSlateNumber(currentSlate.slate_number) ? 'Sync this slate to use history.'
+                  : 'History is not available for this slate yet.',
+        }] : []),
+      ] },
+      { inline: true, children: [
+        { id: 'export', label: strings.writer.mobile.exportSlate, children: [
+          { id: 'export:txt', label: strings.writer.buttons.exportTxt },
+          { id: 'export:md', label: strings.writer.buttons.exportMd },
+          { id: 'export:pdf', label: strings.writer.buttons.exportPdf },
+        ] },
+        { id: 'about', label: strings.writer.buttons.about },
+      ] },
+    ];
+  };
+  const onShellPick = (id) => {
+    const [kind, a, b] = id.split(':');
+    if (kind === 'set') {
+      const c = [...stripControls.device, ...stripControls.slate].find((x) => x.id === a);
+      c?.onSet?.(b);
+    } else if (kind === 'act') {
+      stripControls.actions.find((x) => x.id === a)?.onClick?.();
+    } else if (kind === 'save') {
+      if (fileDoc) saveFile({ explicit: true });
+      else if (isShared) setShowExportMenu(true);
+      else if (!token) onLogin();
+      else if (!content.trim() && !currentSlate) announceStatus('write something first', 2500);
+      else if (!hasUnsavedChanges && currentSlate) announceStatus('saved', 2000);
+      else saveSlate({ explicit: true });
+    } else if (kind === 'share') {
+      if (a === 'copy') { navigator.clipboard.writeText(shareUrl); setStatus(strings.writer.status.linkCopied); setTimeout(() => setStatus('ready'), 2000); }
+      else handlePublish();
+    } else if (kind === 'export') {
+      ({ txt: exportToTxt, md: exportToMarkdown, pdf: exportToPdf })[a]?.();
+    } else if (kind === 'about') {
+      openAbout();
+    }
+  };
+  // In a narrow Mac window the pill opens the phone's panel, drawn by the
+  // Mac (PillPanel.swift); before macOS 26, the Mac's own menu over the same
+  // items, in place of the touch sheet
+  const openPillMenu = async () => {
+    if (canMacPill) { setMacPill({ items: shellMenuItems(), toggle: true }); return; }
+    const id = await nativeMenu(pillRef.current, shellMenuItems());
+    if (id) onShellPick(id);
+  };
+  // The latest handler, for the listener below (which is bound once)
+  const shellPickRef = useRef(onShellPick);
+  shellPickRef.current = onShellPick;
+  useEffect(() => {
+    if (!canNativePill && !canMacPill) return undefined;
+    const on = (e) => { const id = e.detail?.id ?? e.id; if (id) shellPickRef.current(id); };
+    window.addEventListener('shell:pick', on);
+    return () => { window.removeEventListener('shell:pick', on); hideNativePill(); };
+  }, []);
+  // A new slate with words in it and no save yet: the app's dock offers its
+  // first save beside `done` (after that, saves are automatic)
+  const unsavedDraft = !currentSlate && !isShared && !inFile && Boolean(token) && Boolean(content.trim());
+  useEffect(() => { onUnsavedDraft?.(unsavedDraft); }, [unsavedDraft]);
+  useEffect(() => () => onUnsavedDraft?.(false), []);
+  // Every render that changes what the pill says or offers reaches the phone
+  const shellPillState = canNativePill ? JSON.stringify({ label: showCounter ? strings.writer.mobile.words(wordCount) : '', dirty: Boolean(hasUnsavedChanges && token), status: status !== 'ready' ? status : '', statusColor: nativeStatusColor(statusTone(status)), items: shellMenuItems(), quick: currentSlate && !isShared ? strings.slates.newSlate : '' }) : '';
+  useEffect(() => {
+    if (!canNativePill) return;
+    setNativePill(JSON.parse(shellPillState));
+  }, [shellPillState]);
+  // The Mac's panel the same, kept current while it is open
+  const macPillItems = canMacPill ? JSON.stringify(shellMenuItems()) : '';
+  useEffect(() => {
+    if (canMacPill) setMacPill({ items: JSON.parse(macPillItems) });
+  }, [macPillItems]);
+  // The pill's words: on the Mac, as on the phone, what the page is saying
+  // now in its colour, else the count
+  const pillStatus = inMac && status !== 'ready' ? status : '';
+  const pillWords = pillStatus || (showCounter ? strings.writer.mobile.words(wordCount) : '');
   // Focus mode: the footer chrome fades out and comes back under the pointer.
   // The about/save group also folds to zero width so the status slot sits at
   // the right edge, and glides back left as the group unfolds; the left
@@ -2712,15 +3602,15 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
     <div className="relative flex flex-col bg-[var(--theme-bg)] h-full overflow-hidden">
       {/* LOADING OVERLAY */}
       {isLoading && (
-        <div className={`absolute inset-0 bg-[var(--theme-bg)] flex items-center justify-center z-50 transition-opacity duration-300 ${loadingFadeOut ? 'opacity-0' : 'animate-[fadeIn_0.2s_ease-out]'}`}>
-          <div className="text-[var(--theme-text-dim)] text-sm animate-pulse">loading slate...</div>
+        <div className={`absolute inset-0 bg-[var(--theme-bg)] flex items-center justify-center z-50 transition-opacity duration-300 ${loadingFadeOut ? 'opacity-0' : openingLoadRef.current ? '' : 'animate-[fadeIn_0.2s_ease-out]'}`}>
+          <div className={`text-[var(--theme-text-dim)] text-sm ${openingLoadRef.current ? 'animate-[fadeIn_0.2s_ease-out_0.3s_both]' : 'animate-pulse'}`}>loading slate...</div>
         </div>
       )}
 
       {/* WRITING AREA + COLLAB PANEL (a row, so the panel narrows the editor
           instead of covering the text you are comparing against) */}
       <div className="flex-grow flex min-h-0 w-full">
-      <main ref={mainRef} key={contentFadeKey} className={`flex-1 min-w-0 flex justify-center bg-[var(--theme-bg)] overflow-y-auto ${contentFadeKey > 0 ? 'animate-[fadeIn_0.3s_ease-out]' : ''}`}>
+      <main ref={mainRef} key={contentFadeKey} className={`writer-main flex-1 min-w-0 flex ${plainConflicts.length ? 'flex-col items-center' : 'justify-center'} bg-[var(--theme-bg)] overflow-y-auto ${contentFadeKey > 0 ? 'writer-arrive animate-[fadeIn_0.3s_ease-out]' : ''}`}>
         {lockGate || lockPrompt ? (
           <LockPanel
             key={lockGate ? `gate-${lockGate.id}` : 'setup'}
@@ -2732,6 +3622,14 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
             onVerify={lockGate ? undefined : verifyLogin}
             onSubmit={lockGate ? handleLockGateSubmit : handleLockPromptSubmit}
             onForgot={lockGate && lockGate.slate?.lock_recovery_wrapped_key ? handleLockForgot : undefined}
+            recover={lockGate && lockRecover ? {
+              ways: lockRecover.ways,
+              onVerify: (via) => verifyRecoveryWay(lockGate.slate, via, lockRecover.info),
+              onRecover: handleLockGateRecover,
+              onClose: () => setLockRecover(null),
+            } : null}
+            device={lockGate ? gateDevice : null}
+            onDevice={handleLockGateDevice}
             onCancel={lockGate ? undefined : () => setLockPrompt(null)}
           />
         ) : collabDocKey && collabSlateDbId ? (
@@ -2747,7 +3645,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
               username={localStorage.getItem('justtype-username')}
               mode={editorMode}
               initialContent={loadedContentRef.current}
-              onChange={setContent}
+              onChange={handleCollabChange}
               onRemoved={() => setSharedRemoved(true)}
               onError={isShared ? () => setSharedRemoved(true) : undefined}
               puntoClass={`punto-${punto}`}
@@ -2765,22 +3663,26 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
               centerCaret={scrollMode === 'centered'}
               className={scrollMode === 'centered' ? 'pb-[50vh]' : ''} // room to centre the last line
               initialSelection={caretRestoreRef.current && !caretRestoreRef.current.end ? caretRestoreRef.current : null}
+              findSlates={findSlates}
             />
           </React.Suspense>
         ) : (
+          <>
+          {plainConflicts.length > 0 && <PlainConflicts conflicts={plainConflicts} onChoose={resolvePlainConflict} />}
           <textarea
             ref={textareaRef}
             value={content}
             readOnly={inTrash}
-            onChange={(e) => setContent(e.target.value)}
+            onChange={(e) => { setContent(e.target.value); keepCaretClear(); }}
             onKeyDown={handleTextareaKeyDown}
             onKeyUp={centerIfWanted}
             onClick={centerIfWanted}
             onBlur={saveCaret}
             placeholder={strings.writer.contentPlaceholder}
             spellCheck={false}
-            className={`w-full max-w-3xl bg-[var(--theme-bg)] border-none leading-relaxed resize-none p-8 focus:ring-0 placeholder-[var(--theme-text-dim)] text-[var(--theme-text)] punto-${punto}${scrollMode === 'centered' ? ' pb-[50vh]' : ''}`}
+            className={`writer-column w-full max-w-3xl bg-[var(--theme-bg)] border-none leading-relaxed resize-none p-8 focus:ring-0 placeholder-[var(--theme-text-dim)] text-[var(--theme-text)] punto-${punto}${scrollMode === 'centered' ? ' pb-[50vh]' : ''}${plainConflicts.length ? ' flex-1 min-h-[60vh]' : ''}`}
           />
+          </>
         )}
       </main>
 
@@ -2798,15 +3700,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
         document.body
       )}
 
-      {lockRecover && lockGate && (
-        <LockRecoverModal
-          ways={lockRecover.ways}
-          loginKind={loginKind()}
-          onVerify={(via) => verifyRecoveryWay(lockGate.slate, via, lockRecover.info)}
-          onRecover={handleLockGateRecover}
-          onClose={() => setLockRecover(null)}
-        />
-      )}
+      {deviceAsk && <DeviceUnlockAsk word={deviceAsk.word} onAnswer={answerDeviceAsk} />}
 
       {sharePanel && currentSlate && !isShared && (
         <SharePanel
@@ -2823,7 +3717,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
             tab={collabPanel}
             onTabChange={setCollabPanel}
             onClose={() => setCollabPanel(null)}
-            solo={!collabDocKey && !isShared}
+            solo={!collabDocKey && !isShared && collabOpenedOn.current === 'history'}
             historySource={!collabDocKey && !isShared ? historySource : null}
             canHistory={canHistory}
             slateId={collabSlateDbId}
@@ -2881,7 +3775,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
       </div>
 
       {/* DESKTOP FOOTER */}
-      <footer className="hidden md:block px-8 py-4 border-t border-transparent bg-[var(--theme-bg)] relative group" onMouseEnter={() => setFooterHover(true)} onMouseLeave={() => setFooterHover(false)}>
+      <footer className="writer-desktop-footer hidden md:block px-8 py-4 border-t border-transparent bg-[var(--theme-bg)] relative group" onMouseEnter={() => setFooterHover(true)} onMouseLeave={() => setFooterHover(false)}>
         <div className="flex justify-between items-center gap-4 text-sm">
 
           {/* Left Controls */}
@@ -3002,8 +3896,16 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
               </>
             )}
 
+            {/* A file's tab: where the file came from, as a shared slate
+                says whose it is */}
+            {inFile && (
+              <HoverNote plain note={strings.writer.file.hint} className="text-sm text-[var(--theme-text-dim)]">
+                {fileFrom ? strings.writer.file.from(fileFrom) : strings.writer.file.here}
+              </HoverNote>
+            )}
+
             <button
-              onClick={() => setShowAboutModal(true)}
+              onClick={openAbout}
               className="hover:text-white transition-colors duration-200"
             >
               {strings.writer.buttons.about}
@@ -3097,6 +3999,10 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
                 onMouseEnter={handleSaveMenuEnter}
                 onMouseLeave={handleSaveMenuLeave}
                 onClick={() => {
+                  if (fileDoc) {
+                    saveFile({ explicit: true });
+                    return;
+                  }
                   if (isShared) {
                     // Shared slates sync live — the button is a direct export
                     setShowExportMenu(true);
@@ -3113,16 +4019,16 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
                 className="kbd-host hover:text-white transition-all duration-300 active:scale-95 flex items-center"
               >
                 <span>{isShared ? 'export' : strings.writer.buttons.save}</span>
-                {token && !isShared && <span className="kbd-hint text-xs leading-none" aria-hidden="true">⌘S</span>}
+                {(token || inFile) && !isShared && <span className="kbd-hint text-xs leading-none" aria-hidden="true">⌘S</span>}
               </button>
               {showSaveMenu && (
                 <div
                   onMouseEnter={handleSaveMenuEnter}
                   onMouseLeave={handleSaveMenuLeave}
-                  className="absolute bottom-full left-0 mb-2 animate-[fadeInUp_0.15s_ease-out]"
+                  className="absolute bottom-full right-0 mb-2 animate-[fadeInUp_0.15s_ease-out]"
                 >
-                  {/* Flush left with the save word below it: no side padding,
-                      anchored to the save button's left edge */}
+                  {/* Flush right with the save word below it: no side
+                      padding, anchored to the save button's right edge */}
                   <button
                     onClick={() => setShowExportMenu(true)}
                     className="kbd-host py-1.5 hover:text-white transition-colors duration-200 flex items-center whitespace-nowrap"
@@ -3146,24 +4052,27 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
           than a 24px glyph. Falls back to a plain menu glyph when the counter
           is switched off. */}
       <button
+        ref={pillRef}
         onClick={() => {
+          if (inMac) { openPillMenu(); return; }
           if (triggerSwipeRef.current.opened) { triggerSwipeRef.current.opened = false; return; }
           openSheet();
         }}
-        onPointerDown={beginTriggerSwipe}
-        onPointerMove={moveTriggerSwipe}
-        onPointerUp={endTriggerSwipe}
-        onPointerCancel={endTriggerSwipe}
+        onPointerDown={inMac ? undefined : beginTriggerSwipe}
+        onPointerMove={inMac ? undefined : moveTriggerSwipe}
+        onPointerUp={inMac ? undefined : endTriggerSwipe}
+        onPointerCancel={inMac ? undefined : endTriggerSwipe}
         aria-label={strings.writer.mobile.open}
-        className={`md:hidden fixed right-4 z-40 flex items-center gap-2 h-11 px-4 rounded-full bg-[var(--theme-bg-secondary)]/90 backdrop-blur border border-[var(--theme-border)] text-[var(--theme-text-muted)] shadow-lg active:scale-95 transition-all duration-200 touch-none ${
+        data-label={pillWords}
+        data-tone={pillStatus ? `rgb(${nativeStatusColor(statusTone(pillStatus)).join(', ')})` : undefined}
+        className={`writer-pill md:hidden fixed right-4 z-40 flex items-center gap-2 h-11 px-4 rounded-full bg-[var(--theme-bg-secondary)]/90 backdrop-blur border border-[var(--theme-border)] text-[var(--theme-text-muted)] shadow-lg active:scale-95 transition-all duration-200 touch-none ${
           showMobileMenu ? 'opacity-0 pointer-events-none' : 'opacity-100'
         }`}
-        style={{ bottom: 'calc(1rem + env(safe-area-inset-bottom))' }}
       >
-        {showCounter && (
-          <TextMorph className="text-sm tabular-nums">{strings.writer.mobile.words(wordCount)}</TextMorph>
+        {pillWords && (
+          <TextMorph className="text-sm tabular-nums">{pillWords}</TextMorph>
         )}
-        {hasUnsavedChanges && token && (
+        {hasUnsavedChanges && token && !inMac && (
           <span className="w-1.5 h-1.5 rounded-full bg-orange-400" aria-hidden="true" />
         )}
         <svg className="w-4 h-4 opacity-70" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
@@ -3363,7 +4272,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
                 />
                 <SheetRow
                   label={strings.writer.buttons.about}
-                  onClick={() => { setShowMobileMenu(false); setShowAboutModal(true); }}
+                  onClick={() => { setShowMobileMenu(false); openAbout(); }}
                 />
               </div>
             </div>
@@ -3421,7 +4330,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
             </div>
 
             {/* support */}
-            <div className="px-6 py-5 border-t border-[var(--theme-border)] bg-[var(--theme-bg)]">
+            <div className="support-block mobile-hidden px-6 py-5 border-t border-[var(--theme-border)] bg-[var(--theme-bg)]">
               <p className="text-xs text-[var(--theme-text-dim)] leading-relaxed mb-4">
                 {strings.writer.about.support.body}{' '}
                 <a href="/limits" target="_blank" rel="noopener noreferrer" className="text-[var(--theme-text-muted)] hover:text-white underline underline-offset-2 transition-colors">
@@ -3439,16 +4348,16 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
             <div className="px-6 py-3.5 border-t border-[var(--theme-border)] flex items-center gap-2 flex-wrap text-[11px] text-[var(--theme-text-dim)]">
               {/* 4.2.0 gets one word on hover, and only 4.2.0 */}
               {VERSION.startsWith('4.2.0') ? (
-                <HoverNote plain note={strings.writer.about.versionNote} className="whitespace-nowrap">{strings.writer.about.version(VERSION)}</HoverNote>
+                <HoverNote plain note={strings.writer.about.versionNote} className="whitespace-nowrap">{strings.writer.about.version(shownVersion)}</HoverNote>
               ) : (
-                <span className="whitespace-nowrap">{strings.writer.about.version(VERSION)}</span>
+                <span className="whitespace-nowrap">{strings.writer.about.version(shownVersion)}</span>
               )}
-              <span className="opacity-40">·</span>
-              <VerifyBadge className="text-[var(--theme-text-dim)] hover:text-white transition-colors">verify</VerifyBadge>
-              <span className="opacity-40">·</span>
-              <a href="/status" target="_blank" rel="noopener noreferrer" className="hover:text-white transition-colors">status</a>
-              <span className="opacity-40">·</span>
-              <a href="/dev" target="_blank" rel="noopener noreferrer" className="hover:text-white transition-colors">developers</a>
+              <span className="mobile-hidden opacity-40">·</span>
+              <VerifyBadge className="mobile-hidden text-[var(--theme-text-dim)] hover:text-white transition-colors">verify</VerifyBadge>
+              <span className="mobile-hidden opacity-40">·</span>
+              <a href="/status" target="_blank" rel="noopener noreferrer" className="mobile-hidden hover:text-white transition-colors">status</a>
+              <span className="mobile-hidden opacity-40">·</span>
+              <a href="/dev" target="_blank" rel="noopener noreferrer" className="mobile-hidden hover:text-white transition-colors">developers</a>
             </div>
           </div>
         </div>
@@ -3456,40 +4365,50 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
 
       {/* PUBLISH MODAL */}
       {showPublishModal && (
-        <div className="fixed inset-0 bg-black/30 backdrop-blur-md animate-modal-overlay flex items-start justify-center z-50 p-4 overflow-y-auto" onClick={() => withViewTransition(() => {
+        <div className="publish-overlay fixed inset-0 bg-black/30 backdrop-blur-md animate-modal-overlay flex items-start justify-center z-50 p-4 overflow-y-auto" onClick={() => withViewTransition(() => {
           setShowPublishModal(false);
           setLinkCopied(false);
         })}>
-          <div className="bg-[var(--theme-bg-secondary)] border border-[var(--theme-border)] rounded animate-modal-content p-6 md:p-8 max-w-md w-full my-auto" onClick={e => e.stopPropagation()}>
+          <div className="publish-card bg-[var(--theme-bg-secondary)] border border-[var(--theme-border)] rounded animate-modal-content p-6 md:p-8 max-w-md w-full my-auto" onClick={e => e.stopPropagation()}>
             <h2 className="text-lg md:text-xl text-white mb-4">your slate is now public!</h2>
             <p className="text-sm text-[var(--theme-text-muted)] mb-4">anyone with this link can view your slate:</p>
             <div className="bg-[var(--theme-bg)] border border-[var(--theme-border)] rounded p-3 mb-6 break-all text-sm text-blue-400">
               {publishModalUrl}
             </div>
             <div className="flex gap-3">
-              <button
-                onClick={() => {
-                  navigator.clipboard.writeText(publishModalUrl);
-                  setStatus(strings.writer.status.linkCopied);
-                  setLinkCopied(true);
-                  setTimeout(() => setStatus('ready'), 2000);
-                  setTimeout(() => setLinkCopied(false), 2000);
-                }}
-                className="flex-1 bg-white text-black py-2 md:py-3 rounded hover:bg-[#e5e5e5] transition-all text-sm font-medium relative overflow-hidden"
-              >
-                <span className={`absolute inset-0 flex items-center justify-center transition-all duration-300 ${linkCopied ? 'opacity-100 translate-y-0' : 'opacity-0 -translate-y-full'}`}>
-                  copied!
-                </span>
-                <span className={`transition-all duration-300 ${linkCopied ? 'opacity-0 translate-y-full' : 'opacity-100 translate-y-0'}`}>
-                  copy link
-                </span>
-              </button>
+              {/* On a phone the link goes out through the share sheet */}
+              {canShareLink ? (
+                <button
+                  onClick={(e) => shareLink(publishModalUrl, e.currentTarget)}
+                  className="sheet-primary flex-1 bg-white text-black py-2 md:py-3 rounded hover:bg-[#e5e5e5] transition-all text-sm font-medium"
+                >
+                  {strings.writer.share.send}
+                </button>
+              ) : (
+                <button
+                  onClick={() => {
+                    navigator.clipboard.writeText(publishModalUrl);
+                    setStatus(strings.writer.status.linkCopied);
+                    setLinkCopied(true);
+                    setTimeout(() => setStatus('ready'), 2000);
+                    setTimeout(() => setLinkCopied(false), 2000);
+                  }}
+                  className="flex-1 bg-white text-black py-2 md:py-3 rounded hover:bg-[#e5e5e5] transition-all text-sm font-medium relative overflow-hidden"
+                >
+                  <span className={`absolute inset-0 flex items-center justify-center transition-all duration-300 ${linkCopied ? 'opacity-100 translate-y-0' : 'opacity-0 -translate-y-full'}`}>
+                    copied!
+                  </span>
+                  <span className={`transition-all duration-300 ${linkCopied ? 'opacity-0 translate-y-full' : 'opacity-100 translate-y-0'}`}>
+                    copy link
+                  </span>
+                </button>
+              )}
               <button
                 onClick={() => withViewTransition(() => {
                   setShowPublishModal(false);
                   setLinkCopied(false);
                 })}
-                className="flex-1 border border-[var(--theme-border)] py-2 md:py-3 rounded hover:bg-[var(--theme-bg-tertiary)] hover:text-white transition-all text-sm"
+                className="sheet-secondary flex-1 border border-[var(--theme-border)] py-2 md:py-3 rounded hover:bg-[var(--theme-bg-tertiary)] hover:text-white transition-all text-sm"
               >
                 okay
               </button>
@@ -3555,7 +4474,7 @@ export const Writer = forwardRef(({ token, userId, currentSlate, onSlateChange, 
       )}
 
       {/* Already Subscribed Modal */}
-      {showDeleteEmptyModal && (
+      {showDeleteEmptyModal && !macAlerts && (
         <div className="fixed inset-0 bg-black/30 backdrop-blur-md animate-modal-overlay flex items-start justify-center z-50 p-4 overflow-y-auto" onClick={() => withViewTransition(() => setShowDeleteEmptyModal(false))}>
           <div className="bg-[var(--theme-bg-secondary)] border border-[var(--theme-border)] rounded animate-modal-content p-6 md:p-8 max-w-md w-full my-auto" onClick={e => e.stopPropagation()}>
             <h2 className="text-lg md:text-xl text-white mb-4">{strings.writer.deleteEmpty.title}</h2>

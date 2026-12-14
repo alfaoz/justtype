@@ -12,6 +12,8 @@ const strings = {
       account: 'account',
       login: 'login / sign-up'
     },
+    // The word that puts the keyboard away, in the iOS shell
+    keyboardDone: 'done',
     hints: {
       toggleTip: 'tip: use the toggle to switch between writer and slates'
     }
@@ -37,6 +39,14 @@ const strings = {
       offlineHint: 'no connection. keep writing; saving picks up when you are back online',
       update: 'new version · reload',
       updateHint: 'a newer justtype is live. reload to get it'
+    },
+    // A file opened with the Mac app (macFile.js)
+    file: {
+      gone: 'the file is gone',
+      // Where the tab's file came from, in the footer's corner
+      from: (app) => `from ${app.toLowerCase()}`,
+      here: 'on this mac',
+      hint: 'saves go into the file, not your account',
     },
     // The theme picker's catalog: publishing a custom theme for others,
     // and picking one of theirs
@@ -79,34 +89,38 @@ const strings = {
       locked: 'locked',
       unlocked: 'unlocked',
       gateTitle: 'this slate is locked',
-      gateHint: 'its pin or passphrase, then enter',
+      gateHint: 'its pin or passphrase',
       setupTitle: 'choose a pin or passphrase for this slate',
-      setupHint: 'four characters or more. this slate only.',
-      confirmTitle: 'once more',
-      confirmHint: 'the same again, then enter',
+      setupHint: 'four characters or more',
+      confirmHint: 'repeat',
       // What opens a forgotten secret, by name
       loginWords: { password: 'password', pin: 'pin', both: 'password or pin', phrase: 'recovery key', or: ' or your ' },
-      loginHintSetup: (word) => `type your ${word} once. it opens this slate if you forget the secret.`,
       recoverTitle: 'forgot slate passphrase',
       recoverHintLogin: (word) => `enter your ${word} to remove the lock`,
       recoverHintPhrase: 'enter your recovery key to remove the lock',
       recoverGo: 'open it',
       recovering: 'opening...',
       recovered: 'lock removed',
-      loginEmpty: (word) => `your ${word} first`,
       wrongLogin: (word) => `that is not your ${word}`,
       usePhrase: 'use the recovery key',
       useLogin: (word) => `use your ${word}`,
       phrasePlaceholder: 'twelve words with spaces between',
-      phraseEntered: 'recovery key: accepted',
-      loginAccepted: (word) => `${word}: accepted`,
       loginPlaceholder: (word) => `your ${word}`,
-      sureTitle: 'lock this slate?',
       sureBody: (ways) => (ways ? `if you forget it, your ${ways} opens it.` : 'if you forget it, nothing opens it.'),
       lockIt: 'lock it',
-      newSecretTitle: 'choose a new pin or passphrase',
+      locking: 'locking...',
       forgot: 'forgot it?',
-      next: 'next',
+      // The phone's own way in (the app only): face id or touch id types the secret
+      device: { face: 'face id', touch: 'touch id' },
+      useDevice: (word) => `use ${word}`,
+      deviceReason: 'open this slate',
+      // Asked once per phone (DeviceUnlockAsk), kept in account > security
+      deviceAskTitle: (word) => `open locked slates with ${word}?`,
+      deviceAskBody: (word) => `on this phone, ${word} can open your locked slates instead of typing the pin or passphrase. you can change this in account, under security.`,
+      deviceAskYes: (word) => `use ${word}`,
+      deviceAskNo: 'not now',
+      deviceTurnOnReason: 'open your locked slates',
+      deviceSetting: (word) => `${word} for locks`,
       wrong: 'that did not open it',
       wrongPhrase: 'that is not the recovery key of this account',
       phraseInvalid: 'a recovery key is twelve words',
@@ -169,7 +183,6 @@ const strings = {
       linkCopied: 'link copied!',
       privateDraft: 'private draft',
       savedAsPrivate: 'saved as private',
-      savedAs: (n) => `saved as /slate/${n}`,
       deleted: 'moved to trash',
       published: 'published',
       republished: 'republished',
@@ -185,7 +198,7 @@ const strings = {
       openWith: 'open with:',
       byLink: 'link',
       byPassphrase: 'passphrase',
-      passphraseHint: 'four characters or more, then enter',
+      passphraseHint: 'four characters or more',
       passphraseSet: 'a passphrase is set',
       passphraseSetGo: 'set',
       passphraseChange: 'change',
@@ -193,6 +206,8 @@ const strings = {
       expiry: { never: 'never', day: 'a day', week: 'a week', month: 'a month' },
       copy: 'copy',
       copied: 'copied',
+      // On a phone the link goes out through the share sheet instead
+      send: 'share',
       failed: 'sharing failed',
     },
     publishMenu: {
@@ -241,6 +256,8 @@ const strings = {
       counterOn: 'counter on',
       counterOff: 'counter off',
       exportSlate: 'export slate',
+      copyLink: 'copy link',
+      sync: 'sync',
       sections: {
         sharing: 'sharing'
       }
@@ -251,6 +268,8 @@ const strings = {
   slates: {
     title: 'my slates',
     newSlate: '+ new slate',
+    // The classes the list is filed under while sorted by date
+    days: { pinned: 'pinned', today: 'today', yesterday: 'yesterday', week: '7 days', month: '30 days' },
     searchPlaceholder: 'search slates...',
     sortLabel: 'sort:',
     filterVisibility: 'show:',
@@ -347,7 +366,8 @@ const strings = {
       more: 'more',
       delete: 'delete',
       restore: 'restore',
-      deleteForever: 'delete forever'
+      deleteForever: 'delete forever',
+      newTab: 'open in new tab'
     },
     pin: {
       pin: 'pin',
@@ -365,6 +385,8 @@ const strings = {
       renamePlaceholder: 'new name',
       needsNetwork: 'tag changes need a connection',
       addPlaceholder: 'add tag...',
+      // The app's tags sheet
+      newPlaceholder: 'new tag',
       addButton: 'add',
       saving: 'saving...',
       save: 'save',
@@ -388,6 +410,7 @@ const strings = {
   // e2ee collaborative slates
   collab: {
     menuButton: 'collab',
+    menuButtonHistory: 'collab & history',
     // Shown when collab is opened on a brand new slate with nothing in it: the
     // slate has to be saved first, and an empty one cannot be.
     needsContent: 'write something first',
@@ -489,6 +512,8 @@ const strings = {
       qrLabel: 'connection code',
       copy: 'copy code',
       copied: 'copied',
+      share: 'send the code',
+      scan: 'scan with the camera',
       network: {
         title: 'the devices cannot reach each other. put both on the same wi-fi:',
         mac: 'mac: system settings → general → sharing → internet sharing, share to wi-fi.',
@@ -534,11 +559,6 @@ const strings = {
       by: (owner) => `by: ${owner}`,
       leave: 'leave',
       leaveConfirm: 'sure?'
-    },
-    filter: {
-      label: 'show:',
-      all: 'all',
-      collab: 'collab'
     },
     badge: 'collab',
     presence: {
@@ -694,19 +714,16 @@ const strings = {
     },
     unlock: {
       title: 'enter your pin',
-      description: 'enter your 6-digit pin to unlock your slates.',
       submit: 'unlock',
       unlocking: 'unlocking...',
       forgotPin: 'forgot pin?',
     },
     recovery: {
       title: 'recover with recovery key',
-      description: 'enter your 12-word recovery key to unlock your slates and set a new pin.',
       placeholder: 'enter your 12-word recovery key...',
       submit: 'recover',
       recovering: 'recovering...',
       newPinTitle: 'set a new pin',
-      newPinDescription: 'choose a new 6-digit pin to protect your slates.',
       noKey: 'i don\'t have my recovery key',
       noKeyWarning: 'without your recovery key, your encrypted slates cannot be recovered. you can reset your account from the login page.',
       errors: {
@@ -741,6 +758,7 @@ const strings = {
       lineFocus: 'line focus',
       sounds: 'sounds',
       haptics: 'haptics',
+      slateLinks: 'slate links',
       scroll: 'scroll',
       swipe: 'swipe',
       icons: 'icons',
@@ -891,6 +909,9 @@ const strings = {
       progress: (current, total) => `exporting ${current}/${total}...`,
       preparing: 'preparing download...',
       done: (count) => `export ready (${count} ${count === 1 ? 'slate' : 'slates'}). your download should start automatically.`,
+      // The app hands the file to the share sheet instead of downloading it
+      doneApp: (count) => `exported ${count} ${count === 1 ? 'slate' : 'slates'}.`,
+      skipped: (count) => ` ${count} could not be read and were left out.`,
       noSlates: 'no slates to export',
       cooldown: (time) => `export is limited to once per day. try again in ${time}.`,
       errors: {
@@ -1059,8 +1080,10 @@ const strings = {
     copied: 'copied!',
     locked: {
       title: 'this slate has a passphrase',
-      hint: 'its passphrase, then enter',
+      hint: 'its passphrase',
       open: 'open it',
+      opening: 'opening...',
+      tooShort: 'four characters at least',
       wrong: 'that did not open it',
     }
   },
@@ -1095,6 +1118,91 @@ const strings = {
   },
 
   // feedback
+  // The command palette (⌘K) and `@` in the rich editor
+  palette: {
+    placeholder: {
+      all: 'a slate, a command, or a sum',
+      commands: 'a command',
+      slates: 'a slate',
+      math: 'a sum, or math by name',
+      help: 'what the palette does',
+    },
+    sections: {
+      recent: 'recent',
+      slates: 'slates',
+      inside: 'in your slates',
+      commands: 'commands',
+      sum: 'sum',
+      math: 'math',
+      modes: 'ways in',
+      writing: 'in the rich editor',
+      keys: 'keys',
+    },
+    modes: {
+      slates: 'slates',
+      math: 'math',
+      help: 'help',
+      commands: 'commands',
+    },
+    act: {
+      open: 'open',
+      link: 'link here',
+      insert: 'insert',
+      copy: 'copy',
+      tab: 'new tab',
+      back: 'back',
+      close: 'close',
+      move: 'move',
+    },
+    copied: 'copied',
+    nothing: 'nothing by that name',
+    loading: 'looking…',
+    sumOf: (q) => `${q} =`,
+    writeThis: 'this, as math',
+    richOnly: 'math shows in the rich editor',
+    help: [
+      { key: '@', title: 'slates', text: 'open one by name, or link it where you are writing' },
+      { key: '=', title: 'math', text: 'sums worked out, and math by name with how it will look' },
+      { key: '>', title: 'commands', text: 'every command, and nothing else' },
+      { key: '?', title: 'help', text: 'this page' },
+    ],
+    writing: [
+      ['@ and a name', 'links another slate'],
+      ['$ ... $', 'math, as in = above'],
+      ['# heading', 'a heading'],
+      ['**bold**  *italic*', 'emphasis'],
+      ['- [ ] a task', 'a task to tick'],
+      ['> a quote', 'a quote'],
+    ],
+    keys: [
+      ['⌘ K', 'this palette'],
+      ['⌘ N', 'a new slate'],
+      ['⌃ ⌥ ⌘ N', 'a new slate from any app (Mac)'],
+      ['⌘ S', 'save'],
+    ],
+  },
+  // A new slate over one not saved yet (App.jsx handleNewSlate)
+  newSlateAsk: {
+    title: 'save this slate first?',
+    message: "it isn't saved yet. a new slate would replace it.",
+    titleOut: 'discard this slate?',
+    messageOut: "it isn't saved anywhere. a new slate would replace it.",
+    save: 'save it',
+    discard: 'discard',
+    keep: 'keep writing',
+  },
+  // A Mac tab holding a slate with no words yet
+  tabs: { newSlate: 'new slate', slate: 'justtype slate' },
+  // `@` in the rich editor
+  mention: {
+    hint: 'link',
+    none: 'no slate by that name',
+    // A slate link's hover card
+    card: {
+      about: (date, words) => [date && `updated ${date}`, words != null && `${words} ${words === 1 ? 'word' : 'words'}`].filter(Boolean).join(' · '),
+      click: (newTab, key) => (newTab ? `click for a new tab, ${key} click for here` : `click to open here, ${key} click for a new tab`),
+    },
+  },
   feedback: {
     title: 'feedback',
     subtitle: (username) => `hey ${username}, what's on your mind?`,
@@ -1268,18 +1376,6 @@ take care!
     },
     authFooter: (v) => `v${v}`,
     authFooterVerify: 'verify',
-  },
-
-  // cli page
-  cli: {
-    tagline: 'justtype for your terminal',
-    description: 'works offline. login to sync.',
-    install: 'curl -fsSL https://justtype.io/cli/install.sh | bash',
-    copied: 'copied!',
-    copy: 'copy',
-    copyAction: 'click to copy',
-    platforms: 'linux and macos',
-    github: 'github'
   },
 
   // /mac, the Mac app's page (MacPage.jsx)
@@ -1609,6 +1705,7 @@ take care!
 
   whatsNew: {
     pageTitle: "what's new",
+    back: 'back',
     versionTag: 'v4',
     heroEyebrow: 'v4 is here.',
     heroTitle: 'write together. write it better.',

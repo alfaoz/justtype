@@ -1,4 +1,6 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect } from 'react';
+import { createPortal } from 'react-dom';
+import { placeCard, hideGlass, cardClass } from '../hoverCard';
 import { strings } from '../strings';
 
 // The verified bootstrap (dist/index.html) checks the manifest signature and
@@ -21,21 +23,16 @@ export function VerifyBadge({ children, className }) {
   const handleMouseLeave = () => {
     clearTimeout(timeoutRef.current);
     setShow(false);
+    hideGlass();
   };
 
-  const tooltipStyle = {
-    position: 'fixed',
-    left: pos.x + 12,
-    top: pos.y - 8,
-    transform: 'translateY(-100%)',
-    zIndex: 9999,
-    pointerEvents: 'none',
-  };
-
-  if (pos.y < 120) {
-    tooltipStyle.transform = 'translateY(8px)';
-    tooltipStyle.top = pos.y + 16;
-  }
+  const cardRef = useRef(null);
+  const boxRef = useRef(null);
+  useEffect(() => () => { clearTimeout(timeoutRef.current); hideGlass(); }, []);
+  // Placed once it exists and it can be measured (hoverCard.js)
+  useLayoutEffect(() => {
+    if (show) placeCard(cardRef.current, boxRef.current, pos.x, pos.y);
+  }, [show, pos.x, pos.y]);
 
   const s = strings.verify.badge;
 
@@ -51,9 +48,11 @@ export function VerifyBadge({ children, className }) {
         {children}
       </a>
 
-      {show && (
-        <div style={tooltipStyle}>
-          <div className="bg-[#1a1a1a] border border-[#333] rounded px-3 py-2 text-xs font-mono shadow-lg" style={{ minWidth: '220px' }}>
+      {/* In <body>: a box with a transform or a backdrop filter around it
+          (a modal's) would otherwise be what "fixed" is measured from */}
+      {show && createPortal(
+        <div ref={cardRef} className={cardClass} style={{ position: 'fixed', left: 0, top: 0, zIndex: 9999, pointerEvents: 'none' }}>
+          <div ref={boxRef} className="hover-card-box bg-[#1a1a1a] border border-[#333] rounded px-3 py-2 text-xs font-mono shadow-lg" style={{ minWidth: '220px' }}>
             {integrity ? (
               <div className="space-y-1.5">
                 <div className={`text-xs font-medium ${integrity.signed ? 'text-green-400' : 'text-blue-400'}`}>
@@ -74,7 +73,8 @@ export function VerifyBadge({ children, className }) {
               <span className="text-[#666]">{s.dev}</span>
             )}
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </span>
   );

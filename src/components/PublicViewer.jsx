@@ -8,7 +8,7 @@ import { PageHeader } from './PageHeader';
 import { TextMorph } from './TextMorph';
 import { nextPunto, usePunto, setPunto } from '../punto';
 import { SettingsRow, controlLabel } from './SettingsRow';
-import { SecretField } from './SecretField';
+import { SecretColumn } from './SecretColumn';
 import { keyFromFragment, decryptShare, unwrapWithPassphrase } from '../share';
 
 // Rendered-markdown view for slates written in the rich editor (same lazy chunk as the editor)
@@ -25,12 +25,12 @@ export function PublicViewer() {
   const [viewMode, setViewMode] = useState('plain'); // 'rich' | 'plain', defaults to the author's editor mode
   // A private link: ciphertext until the key from the address, or a passphrase, opens it
   const [sealed, setSealed] = useState(null); // { blob, pass, meta }
-  const [phrase, setPhrase] = useState('');
-  const [phraseError, setPhraseError] = useState('');
   // Everything the page shows about a private link comes out of the
   // ciphertext; the counts are made here, there is no view count
-  const openSealed = async (blobAndMeta, key) => {
+  const openSealed = async (blobAndMeta, key, settle) => {
     const { title, text, author, updatedAt, editorMode } = await decryptShare(blobAndMeta.blob, key);
+    // The passphrase fits: its stars drift apart before the slate arrives
+    await settle?.();
     setSlate({
       ...blobAndMeta.meta,
       title: title || 'untitled slate', content: text, author, updated_at: updatedAt, editor_mode: editorMode,
@@ -38,14 +38,13 @@ export function PublicViewer() {
     });
     setSealed(null);
   };
-  const submitPhrase = async () => {
-    if (!sealed?.pass || phrase.trim().length < 4) return;
+  const submitPhrase = async ({ phrase }, { settle }) => {
+    if (!sealed?.pass) return;
     try {
       const key = await unwrapWithPassphrase(sealed.pass.wrappedKey, sealed.pass.salt, phrase);
-      await openSealed(sealed, key);
+      await openSealed(sealed, key, settle);
     } catch {
-      setPhraseError(strings.public.locked.wrong);
-      setPhrase('');
+      throw Object.assign(new Error(strings.public.locked.wrong), { at: 'phrase', clear: ['phrase'] });
     }
   };
 
@@ -192,15 +191,17 @@ export function PublicViewer() {
   }
 
   if (sealed && !slate) {
+    const l = strings.public.locked;
     return (
-      <div className="min-h-screen bg-[var(--theme-bg)] text-[var(--theme-text-muted)] flex items-center justify-center font-mono px-8">
-        <div className="flex flex-col items-center text-center">
-          <div className="text-sm text-[var(--theme-text)] mb-5">{strings.public.locked.title}</div>
-          <SecretField value={phrase} onChange={(v) => { setPhrase(v); setPhraseError(''); }} grow autoFocus onSubmit={submitPhrase} />
-          <div className="text-xs mt-4 text-[var(--theme-text-dim)]">{strings.public.locked.hint}</div>
-          {phraseError && <div className="text-xs mt-2 text-[var(--theme-red)]">{phraseError}</div>}
-          <button onClick={submitPhrase} disabled={phrase.trim().length < 4} className="mt-6 text-xs text-[var(--theme-text)] hover:opacity-70 transition-opacity disabled:opacity-40">{strings.public.locked.open}</button>
-        </div>
+      <div className="secret-page min-h-screen p-4 bg-[var(--theme-bg)] text-[var(--theme-text-muted)] font-mono">
+        <SecretColumn
+          title={l.title}
+          lines={[{ id: 'phrase', kind: 'secret', label: l.hint }]}
+          go={l.open}
+          busyWord={l.opening}
+          validate={(v) => (v.phrase.trim().length < 4 ? { message: l.tooShort, at: 'phrase' } : null)}
+          onSubmit={submitPhrase}
+        />
       </div>
     );
   }

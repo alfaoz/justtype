@@ -15,7 +15,12 @@ import { syntaxTree } from '@codemirror/language';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { markdownMath } from './markdownMath';
 import { markdownConflict } from './markdownConflict';
+import { buildConflictCard } from './conflictCard';
 import { strings } from '../strings';
+import { slateNumberOf, followSlateLink, slateLinksPref, linkLabel } from '../slateLinks';
+import { knownSlate } from '../slateIndex';
+import { tick } from '../cues';
+import { mathPeek } from './mathPeek';
 
 // The markdown dialect both editors and the read-only view parse: GFM plus
 // dollar-delimited math. Defined once so the three call sites cannot drift.
@@ -95,6 +100,88 @@ class PadWidget extends WidgetType {
   ignoreEvent() { return false; }
 }
 
+// A task's box. A press flips the `[ ]` in the source and nothing else (the
+// caret stays where it was); the box just ticked draws its check in, and its
+// words take the line through them
+let lastTick = null;
+const freshTick = (pos) => lastTick != null && lastTick.pos === pos && Date.now() - lastTick.at < 700;
+
+function toggleTask(view, pos) {
+  const marker = view.state.doc.sliceString(pos, pos + 3);
+  if (!/^\[[ xX]\]$/.test(marker)) return;
+  const done = marker[1] === ' ';
+  lastTick = { pos, at: Date.now() };
+  view.dispatch({ changes: { from: pos + 1, to: pos + 2, insert: done ? 'x' : ' ' }, userEvent: 'input.task' });
+  tick(done);
+}
+
+class TaskBoxWidget extends WidgetType {
+  constructor(done, fresh, live) {
+    super();
+    this.done = done;
+    this.fresh = fresh;
+    this.live = live;
+  }
+  eq(other) { return other.done === this.done && other.live === this.live; }
+  toDOM(view) {
+    const box = document.createElement('span');
+    box.className = `cm-lp-task${this.done ? ' is-done' : ''}${this.fresh ? ' is-fresh' : ''}${this.live ? ' is-live' : ''}`;
+    box.setAttribute('role', 'checkbox');
+    box.setAttribute('aria-checked', String(this.done));
+    box.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 8.4l2.6 2.6L12 5.4"/></svg>';
+    if (this.live) {
+      box.addEventListener('mousedown', (event) => {
+        if (event.button !== 0) return;
+        event.preventDefault();
+        event.stopPropagation();
+        toggleTask(view, view.posAtDOM(box));
+      });
+    }
+    return box;
+  }
+  ignoreEvent() { return true; }
+}
+
+const TASK_DONE = Decoration.mark({ class: 'cm-lp-task-text is-done' });
+const TASK_DONE_FRESH = Decoration.mark({ class: 'cm-lp-task-text is-done is-fresh' });
+
+// A link to another slate while the caret is elsewhere: its words, underlined
+// and cut to a line, that open the slate; hovering tells which slate, when it
+// changed and how long it is
+class SlateLinkWidget extends WidgetType {
+  constructor(label, n) {
+    super();
+    this.label = label;
+    this.n = n;
+  }
+  eq(other) { return other.label === this.label && other.n === this.n; }
+  toDOM() {
+    const el = document.createElement('span');
+    el.className = 'cm-lp-slatelink';
+    el.textContent = this.label;
+    el.addEventListener('mousedown', (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      followSlateLink(this.n, event.metaKey || event.ctrlKey);
+    });
+    // Asked when the card opens: the slate list may arrive after the link
+    const slate = () => knownSlate(this.n);
+    const note = () => {
+      const row = slate();
+      const date = row?.updated_at ? new Date(row.updated_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : null;
+      const key = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'ctrl';
+      const about = strings.mention.card.about(date, row?.word_count ?? null);
+      const click = strings.mention.card.click(slateLinksPref.get() === 'new tab', key);
+      return about ? `${about}\n${click}` : click;
+    };
+    el._hoverOff = attachHoverNote(el, note, { title: () => linkLabel(slate()?.title || this.label, 90), copy: false });
+    return el;
+  }
+  destroy(el) { el._hoverOff?.(); }
+  ignoreEvent() { return true; }
+}
+
 // Typeset math replacing a `$...$` / `$$...$$` span while the caret is elsewhere
 class MathWidget extends WidgetType {
   constructor(tex, source, block, display) {
@@ -132,59 +219,21 @@ class MathWidget extends WidgetType {
   ignoreEvent() { return false; }
 }
 
-// A merge conflict as one card: both versions side by side, three ways out.
-// The buttons edit the document (replace the whole block with the choice),
-// so resolving is just another edit, undoable and autosaved.
+// A merge conflict as one card in place of the block (conflictCard.js)
 class ConflictWidget extends WidgetType {
   constructor(ours, theirs, from, to) { super(); this.ours = ours; this.theirs = theirs; this.from = from; this.to = to; }
   eq(other) { return other.ours === this.ours && other.theirs === this.theirs && other.from === this.from && other.to === this.to; }
   toDOM(view) {
-    const el = document.createElement('div');
-    el.className = 'cm-lp-conflict';
-    const t = strings.writer.conflict;
-    const pane = (label, text) => {
-      const p = document.createElement('div');
-      p.className = 'cm-lp-conflict-pane';
-      const h = document.createElement('div'); h.className = 'cm-lp-conflict-label'; h.textContent = label;
-      const b = document.createElement('pre'); b.className = 'cm-lp-conflict-text'; b.textContent = text;
-      p.append(h, b);
-      return p;
-    };
-    const panes = document.createElement('div');
-    panes.className = 'cm-lp-conflict-panes';
-    const ourPane = pane(t.ours, this.ours);
-    const theirPane = pane(t.theirs, this.theirs);
-    panes.append(ourPane, theirPane);
-    const actions = document.createElement('div');
-    actions.className = 'cm-lp-conflict-actions';
-    // Hovering a choice lights the pane(s) it keeps and dims the rest
-    const preview = (keeps) => {
-      el.classList.toggle('is-choosing', keeps.length > 0);
-      ourPane.classList.toggle('is-kept', keeps.includes(ourPane));
-      theirPane.classList.toggle('is-kept', keeps.includes(theirPane));
-    };
-    const choose = (label, text, keeps) => {
-      const btn = document.createElement('button');
-      btn.type = 'button'; btn.className = 'cm-lp-conflict-btn'; btn.textContent = label; btn.cmIgnore = true;
-      btn.onmouseenter = () => preview(keeps);
-      btn.onmouseleave = () => preview([]);
-      btn.onmousedown = (e) => { e.preventDefault(); e.stopPropagation(); };
-      btn.onclick = (e) => {
-        e.preventDefault(); e.stopPropagation();
+    return buildConflictCard({
+      ours: this.ours,
+      theirs: this.theirs,
+      choose: (text) => {
         view.dispatch({ changes: { from: this.from, to: this.to, insert: text }, selection: { anchor: this.from + text.length } });
         view.focus();
-      };
-      return btn;
-    };
-    actions.append(
-      choose(t.keepOurs, this.ours, [ourPane]),
-      choose(t.keepTheirs, this.theirs, [theirPane]),
-      choose(t.keepBoth, [this.ours, this.theirs].filter(Boolean).join('\n'), [ourPane, theirPane]),
-    );
-    el.append(panes, actions);
-    return el;
+      },
+    });
   }
-  ignoreEvent(e) { return e.type !== 'mousedown' || e.target.closest?.('.cm-lp-conflict-btn') != null; }
+  ignoreEvent(e) { return e.type !== 'mousedown' || e.target.closest?.('.conflict-card-btn') != null; }
 }
 
 const ROMAN = [[50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']];
@@ -216,6 +265,8 @@ const EM = Decoration.mark({ class: 'cm-lp-em' });
 const STRIKE = Decoration.mark({ class: 'cm-lp-strike' });
 const INLINE_CODE = Decoration.mark({ class: 'cm-lp-inlinecode' });
 const LINK = Decoration.mark({ class: 'cm-lp-link' });
+// A link to another of the writer's slates (slateLinks.js)
+const SLATE_LINK = Decoration.mark({ class: 'cm-lp-slate' });
 const LIST_MARK = Decoration.mark({ class: 'cm-lp-listmark' });
 const CODE_LINE = Decoration.line({ class: 'cm-lp-codeline' });
 const CODE_LINE_FIRST = Decoration.line({ class: 'cm-lp-codeline cm-lp-code-first' });
@@ -411,6 +462,21 @@ export function livePreview({ reveal = true } = {}) {
             }
 
             if (name === 'Link' || name === 'Autolink') {
+              const url = node.node.getChild('URL');
+              const toSlate = name === 'Link' && url && slateNumberOf(doc.sliceString(url.from, url.to)) != null;
+              // On a public page a slate link is only its words
+              if (toSlate) {
+                if (!reveal) return;
+                const marks = node.node.getChildren('LinkMark');
+                // One piece only within a line: a plugin may not replace a line
+                // break (it threw, and the editor took the page down with it)
+                const oneLine = doc.lineAt(node.from).number === doc.lineAt(node.to).number;
+                if (touches(node.from, node.to) || marks.length < 2 || !oneLine) { all.push(SLATE_LINK.range(node.from, node.to)); return; }
+                const label = doc.sliceString(marks[0].to, marks[1].from).replace(/\\([[\]\\])/g, '$1');
+                all.push(Decoration.replace({ widget: new SlateLinkWidget(label, slateNumberOf(doc.sliceString(url.from, url.to))) }).range(node.from, node.to));
+                hidden.push(MARK_HIDE.range(node.from, node.to));
+                return false;
+              }
               all.push(LINK.range(node.from, node.to));
               return;
             }
@@ -477,6 +543,26 @@ export function livePreview({ reveal = true } = {}) {
             }
 
             if (name === 'ListMark') {
+              // A task: its "- " and "[ ]" become one box, raw again only
+              // while the caret is on them
+              const task = node.node.parent?.getChild('Task');
+              const marker = task?.getChild('TaskMarker');
+              if (marker) {
+                const done = /x/i.test(doc.sliceString(marker.from, marker.to));
+                const fresh = freshTick(marker.from);
+                const textFrom = withTrailingSpace(marker.to);
+                if (done && textFrom < task.to) all.push((fresh ? TASK_DONE_FRESH : TASK_DONE).range(textFrom, task.to));
+                if (touches(node.from, marker.to)) {
+                  all.push(LIST_MARK.range(node.from, node.to));
+                  all.push(TASK_MARK.range(marker.from, marker.to));
+                } else {
+                  all.push(MARK_HIDE.range(node.from, marker.from));
+                  hidden.push(MARK_HIDE.range(node.from, marker.from));
+                  all.push(Decoration.replace({ widget: new TaskBoxWidget(done, fresh, reveal) }).range(marker.from, marker.to));
+                  hidden.push(MARK_HIDE.range(marker.from, marker.to));
+                }
+                return;
+              }
               // Active line shows the raw marker; otherwise render pretty markers:
               // bullets become • (nested ◦), nested ordered numbers go roman
               const line = doc.lineAt(node.from);
@@ -542,7 +628,8 @@ export function livePreview({ reveal = true } = {}) {
             }
 
             if (name === 'TaskMarker') {
-              all.push(TASK_MARK.range(node.from, node.to));
+              // Drawn with its list item's mark (ListMark above)
+              if (!node.node.parent?.parent?.getChild('ListMark')) all.push(TASK_MARK.range(node.from, node.to));
               return;
             }
 
@@ -647,11 +734,20 @@ export function livePreview({ reveal = true } = {}) {
       if (pos == null) return false;
       const link = linkUrlAt(view.state, pos);
       if (!link) return false;
+      const modifier = event.metaKey || event.ctrlKey;
+      const revealed = reveal && view.state.selection.ranges.some(r => r.from <= link.to && r.to >= link.from);
+      // Another slate: opened in the writer (in a tab of its own with cmd
+      // on the Mac); never from a public page
+      const slate = slateNumberOf(link.url);
+      if (slate != null) {
+        if (!reveal || (revealed && !modifier)) return false;
+        followSlateLink(slate);
+        event.preventDefault();
+        return true;
+      }
       const url = normalizeUrl(link.url);
       if (!url) return false;
 
-      const modifier = event.metaKey || event.ctrlKey;
-      const revealed = reveal && view.state.selection.ranges.some(r => r.from <= link.to && r.to >= link.from);
       if (!reveal || modifier || !revealed) {
         window.open(url, '_blank', 'noopener,noreferrer');
         event.preventDefault();
@@ -661,5 +757,5 @@ export function livePreview({ reveal = true } = {}) {
     },
   });
 
-  return [mathBlocks(reveal), plugin, clickHandler];
+  return [mathBlocks(reveal), plugin, clickHandler, ...(reveal ? [mathPeek(mathInfo)] : [])];
 }
