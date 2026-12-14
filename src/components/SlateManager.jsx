@@ -163,7 +163,7 @@ function TagWords({ slate, onTagFilter, maxTags = 3 }) {
   const visible = tags.slice(0, maxTags);
   const remaining = tags.length - visible.length;
   return (
-    <span className="flex items-center gap-2 text-xs min-w-0 shrink">
+    <span className="flex items-center gap-2 text-xs shrink-0">
       {visible.map(tag => (
         <button
           key={tag}
