@@ -6,8 +6,10 @@
 // from cache while a fetch for it can succeed. Hashed assets are immutable
 // by construction, so serving them cache-first can never be wrong.
 //
-// Never touched: /api, /collab, /oauth. Those fail honestly when offline
-// and the app treats that as a state, not an error.
+// Never touched: /api, /collab, /oauth, /auth. Those fail honestly when
+// offline and the app treats that as a state, not an error. /auth is the
+// server's sign-in (Google's callback lands there), so no copy of the app
+// may ever answer for it.
 //
 // This file is byte-stable across releases and its hash is published in the
 // build manifest (swHash) so the integrity monitor can watch it like the
@@ -28,7 +30,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
   const p = url.pathname;
-  if (p.startsWith('/api/') || p.startsWith('/collab/') || p.startsWith('/oauth')) return;
+  if (p.startsWith('/api/') || p.startsWith('/collab/') || p.startsWith('/oauth') || p.startsWith('/auth/')) return;
 
   if (p.startsWith('/assets/')) {
     event.respondWith(cacheFirst(req));
