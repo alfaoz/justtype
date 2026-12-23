@@ -189,7 +189,8 @@ POST /api/oauth/slates/drop                 (scope slates:create)
 
 POST /api/oauth/slates/create-delegated     (scope slates:create + slates:read:private)
   request:  { wrapped_key_user, wrapped_key_app, enc_content, enc_title?,
-              word_count?, char_count? }
+              word_count?, char_count?, editor_mode? }
+            // editor_mode: "plain" (default) or "wysiwyg" (rich: markdown is rendered when the slate opens)
             // one content key, wrapped to the USER's public key (wrapped_key_user) AND
             // to THIS installation's registered device key (wrapped_key_app, see §6)
   success:  { success: true, slate_number, drop_id, status: "pending_adoption" }
@@ -244,6 +245,8 @@ GET /api/oauth/shared                      (scope slates:read:private)
   // enc_content is NOT included here — use POST /api/oauth/slates/batch for bodies.
 
 PATCH /api/oauth/slates/:n/delegated  ->  { success: true }
+  // request: { enc_content, enc_title?, word_count?, char_count?, editor_mode? }. editor_mode may also be sent alone
+  // to switch how the slate opens without touching its text; it comes back in the answer
 POST  /oauth/revoke                   ->  { success: true }   // body { token }, JSON or form; always 200
 ```
 
@@ -725,8 +728,8 @@ key** (§6). Same blob format and algorithms as everywhere else (§5.1–5.2).
 ```
 POST /api/oauth/slates/create-delegated      (scope slates:create + slates:read:private)
   request:  { wrapped_key_user, wrapped_key_app, enc_content, enc_title?,
-              word_count?, char_count? }
-  success:  { success: true, slate_number, drop_id, status: "pending_adoption" }
+              word_count?, char_count?, editor_mode? }
+  success:  { success: true, slate_number, drop_id, status: "pending_adoption", editor_mode }
   409:      { error: "keypair_unavailable" }     // user has no published key yet; retry later
   409:      { error: "needs_device" }            // register this install first (§6)
 ```

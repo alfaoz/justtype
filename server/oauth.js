@@ -1160,6 +1160,10 @@ function mountOAuth(app, deps) {
 
   const MAX_CONTENT = 5 * 1024 * 1024; // 5 MB
 
+  // How a slate opens in justtype: 'plain' shows the markdown as typed, 'wysiwyg'
+  // (called rich in the app) renders it.
+  const validEditorMode = (m) => m === undefined || m === 'plain' || m === 'wysiwyg';
+
   // Placeholder b2_file_id for a create-already-delegated slate that has no
   // canonical (master-key) content yet. Replaced with a real B2 id when the
   // user's client adopts it in place. b2_file_id is NOT NULL, hence a sentinel.
@@ -1291,7 +1295,10 @@ function mountOAuth(app, deps) {
       return res.status(403).json({ error: 'insufficient_scope', error_description: 'requires scope: slates:read:private' });
     }
     if (!requireDevice(req, res)) return;
-    const { wrapped_key_user, wrapped_key_app, enc_content, enc_title, word_count, char_count } = req.body || {};
+    const { wrapped_key_user, wrapped_key_app, enc_content, enc_title, word_count, char_count, editor_mode } = req.body || {};
+    if (!validEditorMode(editor_mode)) {
+      return res.status(400).json({ error: 'invalid_request', error_description: 'editor_mode must be "plain" or "wysiwyg"' });
+    }
     for (const [k, v] of [['wrapped_key_user', wrapped_key_user], ['wrapped_key_app', wrapped_key_app], ['enc_content', enc_content]]) {
       if (!v || typeof v !== 'string') {
         return res.status(400).json({ error: 'invalid_request', error_description: `${k} (base64 string) required` });
@@ -1316,9 +1323,9 @@ function mountOAuth(app, deps) {
         // Pending E2E slate: no canonical (master-key) content yet — b2_file_id is a
         // sentinel until the user's client adopts it in place.
         db.prepare(`INSERT INTO slates
-          (user_id, slate_number, title, b2_file_id, word_count, char_count, size_bytes, encryption_version, source_app, adoption_pending)
-          VALUES (?, ?, '', ?, ?, ?, 0, 1, ?, 1)`).run(
-          req.oauth.userId, slateNumber, PENDING_B2_SENTINEL, wc, cc, req.oauth.clientId
+          (user_id, slate_number, title, b2_file_id, word_count, char_count, size_bytes, encryption_version, source_app, adoption_pending, editor_mode)
+          VALUES (?, ?, '', ?, ?, ?, 0, 1, ?, 1, ?)`).run(
+          req.oauth.userId, slateNumber, PENDING_B2_SENTINEL, wc, cc, req.oauth.clientId, editor_mode || 'plain'
         );
         // Linked drop carries the user-wrappable payload used to adopt in place.
         const info = db.prepare(`INSERT INTO oauth_slate_drops
@@ -1358,7 +1365,7 @@ function mountOAuth(app, deps) {
       // Nudge any open client to adopt now (SSE/push). Best-effort, fire-and-forget.
       if (dropHub) { try { Promise.resolve(dropHub.notifyDrop(db, req.oauth.userId)).catch(() => {}); } catch {} }
 
-      res.status(201).json({ success: true, slate_number: slateNumber, drop_id: dropId, status: 'pending_adoption' });
+      res.status(201).json({ success: true, slate_number: slateNumber, drop_id: dropId, status: 'pending_adoption', editor_mode: editor_mode || 'plain' });
     } catch (e) {
       console.error('oauth create-delegated:', e);
       res.status(500).json({ error: 'server_error' });
@@ -1503,11 +1510,16 @@ function mountOAuth(app, deps) {
   // The user's justtype client merges the change on next open.
   app.patch('/api/oauth/slates/:n/delegated', publicCors, authenticateOAuth('slates:read:private'), async (req, res) => {
     if (!requireDevice(req, res)) return;
-    const { enc_content, enc_title, word_count, char_count } = req.body || {};
-    if (!enc_content || typeof enc_content !== 'string') {
+    const { enc_content, enc_title, word_count, char_count, editor_mode } = req.body || {};
+    if (!validEditorMode(editor_mode)) {
+      return res.status(400).json({ error: 'invalid_request', error_description: 'editor_mode must be "plain" or "wysiwyg"' });
+    }
+    // A mode on its own is fine: how the slate opens changes, its text does not.
+    const modeOnly = enc_content === undefined && editor_mode !== undefined;
+    if (!modeOnly && (!enc_content || typeof enc_content !== 'string')) {
       return res.status(400).json({ error: 'enc_content (base64 AES-256-GCM blob) required' });
     }
-    if (enc_content.length > 8 * 1024 * 1024) return res.status(413).json({ error: 'blob too large' });
+    if (!modeOnly && enc_content.length > 8 * 1024 * 1024) return res.status(413).json({ error: 'blob too large' });
 
     try {
       // Confirm this INSTALL was delegated the slate: a grant exists AND this
@@ -1520,6 +1532,12 @@ function mountOAuth(app, deps) {
       const hasWrap = db.prepare('SELECT 1 FROM oauth_grant_device_wraps WHERE grant_id = ? AND device_id = ?')
         .get(grant.id, req.oauth.deviceId);
       if (!hasWrap) return res.status(403).json({ error: 'this slate has not been re-wrapped to this installation yet' });
+
+      if (editor_mode !== undefined) {
+        db.prepare('UPDATE slates SET editor_mode = ? WHERE slate_number = ? AND user_id = ?')
+          .run(editor_mode, req.params.n, req.oauth.userId);
+      }
+      if (modeOnly) return res.json({ success: true, editor_mode });
 
       // Mark last_writer = 'app' so the owner's client knows to pull this edit
       // into the canonical (master-key encrypted) slate on next open. The content
@@ -1549,7 +1567,7 @@ function mountOAuth(app, deps) {
           enc_content, enc_title || null, req.oauth.clientId, req.oauth.userId, req.params.n);
       }
 
-      res.json({ success: true });
+      res.json({ success: true, ...(editor_mode !== undefined ? { editor_mode } : {}) });
     } catch (e) {
       console.error('oauth patch delegated:', e);
       res.status(500).json({ error: 'server_error' });
